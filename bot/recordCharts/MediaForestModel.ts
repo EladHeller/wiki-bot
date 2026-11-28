@@ -12,6 +12,21 @@ interface WeeklyChartData {
   week: string;
 }
 
+interface ChartWeek {
+  year: number;
+  week: number;
+  from: string;
+  to: string;
+}
+
+interface RadioChart {
+  charts: {
+    songs_il: { entries: (Pick<SongData, 'title' | 'artist'> & { rank: number })[] };
+  };
+}
+
+type GroupChartEntry = Pick<SongData, 'title' | 'artist'> & { track_country: string };
+
 interface IMediaForestBotModel {
   getMediaForestData(group?: string): Promise<WeeklyChartData>;
   updateChartTable(data: WeeklyChartData[]): Promise<void>;
@@ -24,6 +39,15 @@ interface MediaForestConfig {
 }
 
 const lastWeekPath = 'שבוע אחרון';
+
+function formatDate(isoDate: string, separator: string) {
+  const [year, month, day] = isoDate.split('-');
+  return [day, month, year.slice(-2)].join(separator);
+}
+
+function formatWeek(week: ChartWeek) {
+  return `${formatDate(week.from, '.')}-${formatDate(week.to, '.')}`;
+}
 
 async function getContent(wikiApi: IWikiApi, title: string) {
   const result = await wikiApi.articleContent(title);
@@ -40,89 +64,77 @@ async function getContent(wikiApi: IWikiApi, title: string) {
 export default function MediaForestBotModel(
   wikiApi: IWikiApi,
   config: MediaForestConfig,
-  dataFetcher: (url: string) => Promise<any>,
+  dataFetcher: (url: string) => Promise<unknown>,
 ): IMediaForestBotModel {
   const currentFullYear = new Date().getFullYear();
 
-  function normalizeWeek(week: string) {
-    return week.split(' ').splice(1).map((x) => x.replaceAll('-', '.')).join('-');
-  }
-
-  async function getRadioHeData(week: string, year: number): Promise<WeeklyChartData> {
-    const chart = await dataFetcher(`${config.baseUrl}weekly_charts/ISR/${year}/${encodeURIComponent(week)}/RadioHe.json`);
+  async function getRadioData(week: ChartWeek): Promise<WeeklyChartData> {
+    const url = `${config.baseUrl}api/weekly_charts/week?y=${week.year}&w=${week.week}`;
+    const chart = await dataFetcher(url) as RadioChart;
     return {
-      entries: chart.entries.map((entry: any) => ({
-        title: entry.title,
-        artist: entry.artist,
-        position: entry.thisweek,
+      entries: chart.charts.songs_il.entries.map(({ title, artist, rank }) => ({
+        title,
+        artist,
+        position: String(rank),
       })),
-      week: normalizeWeek(week),
+      week: formatWeek(week),
     };
   }
 
-  async function getWeeks(year: number): Promise<string[]> {
-    return dataFetcher(`${config.baseUrl}api/weekly_charts/weeks?year=${year}`);
+  async function getWeeks(): Promise<ChartWeek[]> {
+    const response = await dataFetcher(`${config.baseUrl}api/weekly_charts/weeks`) as { weeks: ChartWeek[] } | null;
+    if (!response?.weeks?.length) {
+      throw new Error('No data found');
+    }
+    return response.weeks.toSorted((a, b) => a.from.localeCompare(b.from));
   }
 
-  async function getWeekData(week: string, group: string): Promise<WeeklyChartData> {
-    const [, start, end] = week.split(' ');
-    const [startDate, startMonth, startYear] = start.split('-');
-    const [endDate, endMonth, endYear] = end.split('-');
-    const from = `20${startYear}-${startMonth}-${startDate}T00:00:00`;
-    const to = `20${endYear}-${endMonth}-${endDate}T23:59:59`;
-    const chart = await dataFetcher(`${config.baseUrl}api/charts/by_tracks_with_top_channels?count=50&countries=ISR&from=${from}&group=${group}&media_type=songs&play_type=full&to=${to}`);
-    const relevantEntries = chart.filter((entry: any) => entry.track_country === 'ISR').slice(0, 10);
+  async function getWeekData(week: ChartWeek, group: string): Promise<WeeklyChartData> {
+    const from = `${week.from}T00:00:00`;
+    const to = `${week.to}T23:59:59`;
+    const url = `${config.baseUrl}api/charts/by_tracks_with_top_channels?count=50&countries=ISR&from=${from}&group=${group}&media_type=songs&play_type=full&to=${to}`;
+    const chart = await dataFetcher(url) as GroupChartEntry[];
+    const relevantEntries = chart.filter((entry) => entry.track_country === 'ISR').slice(0, 10);
     return {
-      entries: relevantEntries.map((entry: any, index: number) => ({
-        title: entry.title,
-        artist: entry.artist,
+      entries: relevantEntries.map(({ title, artist }, index) => ({
+        title,
+        artist,
         position: (index + 1).toString(),
       })),
-      week: normalizeWeek(week),
+      week: formatWeek(week),
     };
   }
 
   async function getMediaForestData(group?: string): Promise<WeeklyChartData> {
-    let weeks: string[] | null = await getWeeks(currentFullYear);
-    if (!weeks || !weeks.length) {
-      throw new Error('No data found');
-    }
-    const currentShortYear = currentFullYear % 100;
-    weeks = weeks.filter((w: string) => w.endsWith(currentShortYear.toString()));
-    const lastWeek = weeks.at(-1);
+    const weeks = await getWeeks();
+    const lastWeek = weeks.findLast((week) => week.year === currentFullYear);
     if (!lastWeek) {
       throw new Error('No last week found');
     }
-    const lastWeekText = normalizeWeek(lastWeek);
-    const { content: weekContent, revid } = await getContent(wikiApi, `${config.page}/${lastWeekPath}`);
-    if (weekContent === lastWeek) {
+    const weekPage = `${config.page}/${lastWeekPath}`;
+    const weekMarker = `${lastWeek.week} ${formatDate(lastWeek.from, '-')} ${formatDate(lastWeek.to, '-')}`;
+    const { content: weekContent, revid } = await getContent(wikiApi, weekPage);
+    if (weekContent === weekMarker) {
       console.log('No changes');
       return {
         entries: [],
-        week: lastWeekText,
+        week: formatWeek(lastWeek),
       };
     }
 
-    const chart = !group ? await getRadioHeData(lastWeek, currentFullYear) : await getWeekData(lastWeek, group);
-
-    await wikiApi.edit(`${config.page}/${lastWeekPath}`, 'עדכון מדיה פורסט', lastWeek, revid);
+    const chart = group ? await getWeekData(lastWeek, group) : await getRadioData(lastWeek);
+    if (chart.entries.length) {
+      await wikiApi.edit(weekPage, 'עדכון מדיה פורסט', weekMarker, revid);
+    }
     return chart;
   }
 
   async function getOldData(start: number, end: number, group?: string) {
-    const data:WeeklyChartData[] = [];
-    for (let year = start; year <= end; year += 1) {
-      let weeks: string[] = await getWeeks(year);
-      if (!weeks || !weeks.length) {
-        throw new Error('No data found');
-      }
-      weeks = weeks.filter((w: string) => w.endsWith((year % 100).toString()));
-      for (const week of weeks) {
-        const chart = !group
-          ? await getRadioHeData(week, year)
-          : await getWeekData(week, group);
-        data.push(chart);
-      }
+    const weeks = (await getWeeks()).filter(({ year }) => year >= start && year <= end);
+    const data: WeeklyChartData[] = [];
+    for (const week of weeks) {
+      const chart = group ? await getWeekData(week, group) : await getRadioData(week);
+      data.push(chart);
     }
     return data;
   }

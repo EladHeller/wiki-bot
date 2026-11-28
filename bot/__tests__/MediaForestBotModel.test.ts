@@ -7,156 +7,150 @@ import WikiApiMock from '../../testConfig/mocks/wikiApi.mock';
 describe('mediaForestBotModel', () => {
   const mockWikiApi = WikiApiMock();
 
-  const mockDataFetcher = jest.fn<(url: any) => Promise<any>>();
+  const mockDataFetcher = jest.fn<(url: string) => Promise<unknown>>();
   const mockConfig = {
     baseUrl: 'https://test.com/',
     page: 'TestPage',
   };
-  jest.useFakeTimers().setSystemTime(new Date('2023-11-17'));
+  jest.useFakeTimers();
 
   beforeEach(() => {
-    jest.clearAllMocks();
+    jest.setSystemTime(new Date('2023-11-17'));
+    jest.resetAllMocks();
   });
 
-  describe('getMediaForestData', () => {
-    it('should fetch and return chart data when there are changes', async () => {
-      mockDataFetcher
-        .mockResolvedValueOnce(['10 10.11.23 17.11.23']) // weeks response
-        .mockResolvedValueOnce({ // chart response
-          entries: [
-            { title: 'Song1', artist: 'Artist1', thisweek: '1' },
-            { title: 'Song2', artist: 'Artist2', thisweek: '2' },
-          ],
-        });
+  const weeksUrl = `${mockConfig.baseUrl}api/weekly_charts/weeks`;
+  const latestWeek = {
+    year: 2023, week: 45, from: '2023-11-05', to: '2023-11-11',
+  };
+  const earlierWeek = {
+    year: 2023, week: 44, from: '2023-10-29', to: '2023-11-04',
+  };
+  const previousYear = {
+    year: 2022, week: 52, from: '2022-12-25', to: '2022-12-31',
+  };
+  const radioChart = {
+    charts: {
+      songs_il: { entries: [{ title: 'Song1', artist: 'Artist1', rank: 1 }] },
+      songs_intl: { entries: [{ title: 'Other song', artist: 'Other artist', rank: 1 }] },
+    },
+  };
+  const tvChart = [
+    { title: 'Other song', artist: 'Other artist', track_country: 'USA' },
+    { title: 'Song1', artist: 'Artist1', track_country: 'ISR' },
+  ];
 
-      mockWikiApi.articleContent.mockResolvedValue({
-        content: 'old content',
-        revid: 123,
-      });
+  describe('getMediaForestData', () => {
+    it('fetches the latest Israeli radio chart and uses the existing wiki date formats', async () => {
+      mockDataFetcher
+        .mockResolvedValueOnce({ weeks: [latestWeek, earlierWeek, previousYear] })
+        .mockResolvedValueOnce(radioChart);
+      mockWikiApi.articleContent.mockResolvedValue({ content: 'old marker', revid: 123 });
 
       const model = MediaForestBotModel(mockWikiApi, mockConfig, mockDataFetcher);
-      const result = await model.getMediaForestData();
 
-      expect(result).toStrictEqual({
-        entries: [
-          { title: 'Song1', artist: 'Artist1', position: '1' },
-          { title: 'Song2', artist: 'Artist2', position: '2' },
-        ],
-
-        week: '10.11.23-17.11.23',
+      await expect(model.getMediaForestData()).resolves.toStrictEqual({
+        entries: [{ title: 'Song1', artist: 'Artist1', position: '1' }],
+        week: '05.11.23-11.11.23',
       });
+      expect(mockDataFetcher.mock.calls).toStrictEqual([
+        [weeksUrl],
+        [`${mockConfig.baseUrl}api/weekly_charts/week?y=2023&w=45`],
+      ]);
       expect(mockWikiApi.edit).toHaveBeenCalledTimes(1);
-      expect(mockWikiApi.edit).toHaveBeenCalledWith(`${mockConfig.page}/שבוע אחרון`, 'עדכון מדיה פורסט', '10 10.11.23 17.11.23', 123);
+      expect(mockWikiApi.edit).toHaveBeenCalledWith(
+        `${mockConfig.page}/שבוע אחרון`,
+        'עדכון מדיה פורסט',
+        '45 05-11-23 11-11-23',
+        123,
+      );
     });
 
-    it('should return empty array when no changes', async () => {
-      mockDataFetcher.mockResolvedValueOnce(['2024 10-11-23 17-11-23']);
-      mockWikiApi.articleContent.mockResolvedValue({
-        content: '2024 10-11-23 17-11-23',
-        revid: 123,
-      });
+    it('skips a week already recorded in the legacy wiki marker', async () => {
+      mockDataFetcher.mockResolvedValueOnce({ weeks: [latestWeek] });
+      mockWikiApi.articleContent.mockResolvedValue({ content: '45 05-11-23 11-11-23', revid: 123 });
 
       const model = MediaForestBotModel(mockWikiApi, mockConfig, mockDataFetcher);
-      const result = await model.getMediaForestData();
 
-      expect(result).toStrictEqual({
-        entries: [],
-        week: '10.11.23-17.11.23',
-      });
+      await expect(model.getMediaForestData()).resolves.toStrictEqual({ entries: [], week: '05.11.23-11.11.23' });
+      expect(mockDataFetcher).toHaveBeenCalledTimes(1);
       expect(mockWikiApi.edit).not.toHaveBeenCalled();
     });
 
-    it('should fetch and return chart data for a group', async () => {
-      mockDataFetcher.mockResolvedValueOnce(['10 3-5-23 9-5-23', '11 10-5-23 16-5-23']);
-      mockDataFetcher.mockResolvedValueOnce([
-        { title: 'Song1', artist: 'Artist1', track_country: 'ISR' },
-        { title: 'Song2', artist: 'Artist2', track_country: 'ISR' },
-      ]);
+    it('uses the TV date range and preserves both years for a week spanning New Year', async () => {
+      jest.setSystemTime(new Date('2024-01-07'));
+      mockDataFetcher
+        .mockResolvedValueOnce({
+          weeks: [{
+            year: 2024, week: 1, from: '2023-12-31', to: '2024-01-06',
+          }],
+        })
+        .mockResolvedValueOnce(tvChart);
+      mockWikiApi.articleContent.mockResolvedValue({ content: 'old marker', revid: 123 });
 
       const model = MediaForestBotModel(mockWikiApi, mockConfig, mockDataFetcher);
-      const result = await model.getMediaForestData('TV');
 
-      expect(result).toStrictEqual({
-        entries: [
-          { title: 'Song1', artist: 'Artist1', position: '1' },
-          { title: 'Song2', artist: 'Artist2', position: '2' },
-        ],
-        week: '10.5.23-16.5.23',
+      await expect(model.getMediaForestData('TV')).resolves.toStrictEqual({
+        entries: [{ title: 'Song1', artist: 'Artist1', position: '1' }],
+        week: '31.12.23-06.01.24',
       });
-      expect(mockWikiApi.edit).toHaveBeenCalledTimes(1);
-      expect(mockWikiApi.edit).toHaveBeenCalledWith(`${mockConfig.page}/שבוע אחרון`, 'עדכון מדיה פורסט', '11 10-5-23 16-5-23', 123);
+
+      const [, [chartUrl]] = mockDataFetcher.mock.calls;
+      const query = new URL(chartUrl).searchParams;
+
+      expect(query.get('group')).toBe('TV');
+      expect(query.get('from')).toBe('2023-12-31T00:00:00');
+      expect(query.get('to')).toBe('2024-01-06T23:59:59');
+      expect(mockWikiApi.edit).toHaveBeenCalledWith(
+        `${mockConfig.page}/שבוע אחרון`,
+        'עדכון מדיה פורסט',
+        '1 31-12-23 06-01-24',
+        123,
+      );
+    });
+
+    it('leaves the wiki marker available for retry when the chart is empty', async () => {
+      mockDataFetcher
+        .mockResolvedValueOnce({ weeks: [latestWeek] })
+        .mockResolvedValueOnce({ charts: { songs_il: { entries: [] } } });
+      mockWikiApi.articleContent.mockResolvedValue({ content: 'old marker', revid: 123 });
+
+      const model = MediaForestBotModel(mockWikiApi, mockConfig, mockDataFetcher);
+
+      await expect(model.getMediaForestData()).resolves.toStrictEqual({ entries: [], week: '05.11.23-11.11.23' });
+      expect(mockWikiApi.edit).not.toHaveBeenCalled();
     });
   });
 
   describe('getOldData', () => {
-    it('should fetch and save data for a single year', async () => {
-      const mockWeeks = ['10 3-5-23', '11 10-5-23'];
-      const mockChart = {
-        entries: [
-          { title: 'Song1', artist: 'Artist1', thisweek: '1' },
-          { title: 'Song2', artist: 'Artist2', thisweek: '2' },
-        ],
-      };
-
+    it('loads the archive once and returns only the requested years in chronological order', async () => {
       mockDataFetcher
-        .mockResolvedValueOnce(mockWeeks)
-        .mockResolvedValueOnce(mockChart)
-        .mockResolvedValueOnce(mockChart);
+        .mockResolvedValueOnce({ weeks: [latestWeek, earlierWeek, previousYear] })
+        .mockResolvedValueOnce(radioChart)
+        .mockResolvedValueOnce(radioChart);
 
       const model = MediaForestBotModel(mockWikiApi, mockConfig, mockDataFetcher);
-      const result = await model.getOldData(2023, 2023);
+      const result = await model.getOldData(2023, 2024);
 
-      expect(result).toHaveLength(2);
+      expect(result.map(({ week }) => week)).toStrictEqual(['29.10.23-04.11.23', '05.11.23-11.11.23']);
+      expect(mockDataFetcher.mock.calls).toStrictEqual([
+        [weeksUrl],
+        [`${mockConfig.baseUrl}api/weekly_charts/week?y=2023&w=44`],
+        [`${mockConfig.baseUrl}api/weekly_charts/week?y=2023&w=45`],
+      ]);
+    });
+
+    it('can fetch historical TV charts', async () => {
+      mockDataFetcher
+        .mockResolvedValueOnce({ weeks: [latestWeek, previousYear] })
+        .mockResolvedValueOnce(tvChart)
+        .mockResolvedValueOnce(tvChart);
+
+      const model = MediaForestBotModel(mockWikiApi, mockConfig, mockDataFetcher);
+      const result = await model.getOldData(2022, 2023, 'TV');
+
+      expect(result.map(({ week }) => week)).toStrictEqual(['25.12.22-31.12.22', '05.11.23-11.11.23']);
       expect(mockDataFetcher).toHaveBeenCalledTimes(3);
-    });
-
-    it('should fetch and save data for a single year with group', async () => {
-      const mockWeeks = ['10 3-5-23 9-5-23', '11 10-5-23 16-5-23'];
-      const mockChart = [
-        { title: 'Song1', artist: 'Artist1', track_country: 'ISR' },
-        { title: 'Song2', artist: 'Artist2', track_country: 'ISR' },
-      ];
-
-      mockDataFetcher
-        .mockResolvedValueOnce(mockWeeks)
-        .mockResolvedValueOnce(mockChart)
-        .mockResolvedValueOnce(mockChart);
-
-      const model = MediaForestBotModel(mockWikiApi, mockConfig, mockDataFetcher);
-      const result = await model.getOldData(2023, 2023, 'TV');
-
-      expect(result).toHaveLength(2);
-      expect(mockDataFetcher).toHaveBeenCalledTimes(3);
-    });
-
-    it('should handle multiple years', async () => {
-      mockDataFetcher
-        .mockResolvedValueOnce(['11 10-5-22'])
-        .mockResolvedValueOnce({ entries: [] })
-        .mockResolvedValueOnce(['11 10-5-23'])
-        .mockResolvedValueOnce({ entries: [] });
-
-      const model = MediaForestBotModel(mockWikiApi, mockConfig, mockDataFetcher);
-      const result = await model.getOldData(2022, 2023);
-
-      expect(result).toHaveLength(2);
-      expect(mockDataFetcher).toHaveBeenCalledTimes(4);
-    });
-
-    it('should throw error when no weeks found', async () => {
-      mockDataFetcher.mockResolvedValueOnce([]);
-
-      const model = MediaForestBotModel(mockWikiApi, mockConfig, mockDataFetcher);
-
-      await expect(model.getOldData(2023, 2023)).rejects.toThrow('No data found');
-    });
-
-    it('should handle API errors', async () => {
-      mockDataFetcher.mockRejectedValueOnce(new Error('API Error'));
-
-      const model = MediaForestBotModel(mockWikiApi, mockConfig, mockDataFetcher);
-
-      await expect(model.getOldData(2023, 2023)).rejects.toThrow('API Error');
     });
   });
 
@@ -217,7 +211,7 @@ describe('mediaForestBotModel', () => {
     });
 
     it('should throw error when the data is from old year', async () => {
-      mockDataFetcher.mockResolvedValue(['10 10.11.22 17.11.22']);
+      mockDataFetcher.mockResolvedValue({ weeks: [previousYear] });
       mockWikiApi.articleContent.mockResolvedValue({
         content: 'old content',
         revid: 123,
@@ -228,8 +222,8 @@ describe('mediaForestBotModel', () => {
       await expect(model.getMediaForestData()).rejects.toThrow('No last week found');
     });
 
-    it('should throw error when no weeks data found', async () => {
-      mockDataFetcher.mockResolvedValue([]);
+    it.each([null, {}, { weeks: [] }])('rejects an empty weeks response (%j)', async (response) => {
+      mockDataFetcher.mockResolvedValue(response);
 
       const model = MediaForestBotModel(mockWikiApi, mockConfig, mockDataFetcher);
 
