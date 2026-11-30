@@ -21,7 +21,15 @@ description: Guides Hebrew Wikipedia and Wikidata editing, parsing, and API usag
 - Reserve explicit `for await` loops for cases with side effects that cannot be expressed cleanly as a transformation, such as early exits, edit submission with per-item error handling, or stateful batching. Even then, keep the body small and delegate parsing/transformation work to named functions.
 - Avoid mixing parsing, API calls, filtering, and edit decisions in one loop. Prefer small pure helpers and pipeline-style composition so each step can be tested independently.
 
+## Bot reports
+
+- Include all findings by default. Verify size limits against real data.
+- Use the agreed fixed report title. Add configuration or overwrite markers only when required.
+- Verify the deployed entry point can publish with its default inputs.
+
 ## APIs
+
+- Read any Wikipedia edition through `WikiApi.articleContent` with a configured `BaseWikiApi`. See `bot/interwikiLinks/index.ts`.
 
 - Prefer typed, reusable methods on `IWikiApi`/`WikiApi` over calling `api.request` from bot code. When an operation is missing, add or extend a generic WikiApi method, with tests and mocks. Reserve direct `api.request` calls for exceptionally specific operations that cannot reasonably be expressed by a generic method.
 

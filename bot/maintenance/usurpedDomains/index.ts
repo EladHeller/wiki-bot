@@ -8,15 +8,13 @@ import { Finding, scanDumps } from './scan';
 
 const REPORT_PAGE = 'ויקיפדיה:בוט/קישורים חשודים';
 const SUMMARY = 'עדכון דוח קישורים חשודים לפי JUDI';
-const MAX_ARTICLES_PER_DOMAIN = 10;
 
 export function formatReport(findings: Finding[], sourceDomains: number): string {
   const rows = findings.map(({ domain, articles }) => {
-    const links = articles.slice(0, MAX_ARTICLES_PER_DOMAIN).map(({ id, title }) => (
+    const links = articles.map(({ id, title }) => (
       `[[Special:Redirect/page/${id}|<nowiki>${title.replaceAll('<', '&lt;')}</nowiki>]]`
     ));
-    const omitted = articles.length - links.length;
-    return `* <code><nowiki>${domain}</nowiki></code> — ${links.join(', ')}${omitted ? ` ועוד ${omitted}` : ''}`;
+    return `* <code><nowiki>${domain}</nowiki></code> — ${links.join(', ')}`;
   });
 
   return [

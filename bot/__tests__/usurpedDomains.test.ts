@@ -213,12 +213,12 @@ describe('report Lambda', () => {
     expect(articleContent.mock.calls).toStrictEqual([[JUDI_PAGE], [`${JUDI_PAGE}/DomainArchive1`]]);
   });
 
-  it('includes all domains and discloses omitted article examples', () => {
+  it('includes all domains and their matching articles', () => {
     const articles = Array.from({ length: 11 }, (_, id) => ({ id: id + 1, title: '<article>' }));
     const findings = Array.from({ length: 201 }, (_, index) => ({ domain: `example${index}.org`, articles }));
     const report = formatReport(findings, 231);
 
-    expect(report).toContain('ועוד 1');
+    expect(report).toContain('[[Special:Redirect/page/11|');
     expect(report).toContain('<nowiki>&lt;article></nowiki>');
     expect(report).toContain('example200.org');
   });

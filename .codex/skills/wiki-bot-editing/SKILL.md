@@ -28,7 +28,15 @@ description: Guides Hebrew Wikipedia and Wikidata editing, parsing, and API usag
 - Coverage must remain at 100% for statements, branches, functions, and lines. There are no exceptions for generated code, one-off scripts, defensive branches, or error paths; either test the behavior or reshape the code so the requirement remains meaningful.
 - Do not finish wiki editing work until `npm run test:ci` has passed locally.
 
+## Bot reports
+
+- Include all findings by default. Verify size limits against real data.
+- Use the agreed fixed report title. Add configuration or overwrite markers only when required.
+- Verify the deployed entry point can publish with its default inputs.
+
 ## APIs
+
+- Read any Wikipedia edition through `WikiApi.articleContent` with a configured `BaseWikiApi`. See `bot/interwikiLinks/index.ts`.
 
 - Prefer typed, reusable methods on `IWikiApi`/`WikiApi` over calling `api.request` from bot code. When an operation is missing, add or extend a generic WikiApi method, with tests and mocks. Reserve direct `api.request` calls for exceptionally specific operations that cannot reasonably be expressed by a generic method.
 
