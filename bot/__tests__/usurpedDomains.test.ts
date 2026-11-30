@@ -1,0 +1,233 @@
+import {
+  afterEach, beforeEach, describe, expect, it, jest,
+} from '@jest/globals';
+import { Readable } from 'node:stream';
+import { gzipSync } from 'node:zlib';
+import { JUDI_PAGE, loadJudiDomains, matchDomain } from '../maintenance/usurpedDomains/judi';
+import { scanDumps } from '../maintenance/usurpedDomains/scan';
+import type { IWikiApi } from '../wiki/WikiApi';
+
+const getPage = jest.fn<() => Promise<unknown>>();
+const create = jest.fn<IWikiApi['create']>();
+const edit = jest.fn<IWikiApi['edit']>();
+const wikiApi = jest.fn(() => ({ getPage, create, edit }));
+jest.unstable_mockModule('../wiki/WikiApi', () => ({ default: wikiApi }));
+jest.unstable_mockModule('../decorators/shabathProtector', () => ({
+  default: (publish: unknown) => publish,
+}));
+
+const { formatReport, main } = await import('../maintenance/usurpedDomains');
+
+const judi = [
+  '==Background==',
+  '* unrelated.org',
+  '== Domains to be usurped ==',
+  ':* Example.ORG.',
+  '* SHOP.example.org',
+  '* bücher.example',
+  '* <!-- wrong.org -->',
+  '* 127.0.0.1',
+  '* org.mk',
+  '* blogspot.com',
+  '* personal.blogspot.com',
+  '* archive.example/a-specific-path',
+  '* invalid-.org',
+  '* localhost',
+  '==Domains already usurped==',
+  ':* old.example',
+  '* [[WP:Long-term abuse/Judi/DomainArchive1]]',
+  '* [[Wikipedia:Long-term_abuse/Judi/DomainArchive1|duplicate]]',
+  '== Batch # results ==',
+  '* [[WP:Long-term abuse/Judi/DomainArchive99]]',
+].join('\n');
+
+const archive = ':* archive.example\n:* example.org';
+const readJudi = (pages: Record<string, string>) => async (title: string) => pages[title];
+const externalSql = [
+  'INSERT INTO `externallinks` VALUES',
+  "(1,1,'https://org.example.www.','/a),('),(2,1,'http://org.example.','/b'),",
+  "(3,2,'http://org.example.','/quote\\'or;parenthesis)'),",
+  "(4,3,'http://org.example.shop.','/'),",
+  "(5,4,'http://org.example.','/'),",
+  "(6,99,'http://org.example.','/'),",
+  "(7,1,'https://example.old.','/'),",
+  "(8,1,'https://org.notexample.',NULL);",
+].join('\n');
+const pagesSql = [
+  'INSERT INTO `page` VALUES',
+  "(2,0,'עוד_ערך',0),(1,0,'טסט_עם_גרש_\\'_(א)',0),",
+  "(3,0,'חנות',0),(4,2,'דף_משתמש',0);",
+].join('\n');
+
+describe('domain source', () => {
+  it('uses only the domain sections and their distinct linked archives', async () => {
+    const read = jest.fn(readJudi({ [JUDI_PAGE]: judi, [`${JUDI_PAGE}/DomainArchive1`]: archive }));
+
+    await expect(loadJudiDomains(read)).resolves.toStrictEqual(
+      new Set(['example.org', 'shop.example.org', 'xn--bcher-kva.example', 'old.example', 'archive.example', 'personal.blogspot.com']),
+    );
+    expect(read.mock.calls.map(([title]) => title)).toStrictEqual([JUDI_PAGE, `${JUDI_PAGE}/DomainArchive1`]);
+  });
+
+  it.each([
+    ['missing pending section', judi.replace('Domains to be usurped', 'Pending')],
+    ['missing processed section', judi.replace('Domains already usurped', 'Processed')],
+    ['reordered sections', judi.replace('Domains to be usurped', 'Domains already usurped')
+      .replace('==Domains already usurped==', '==Domains to be usurped==')],
+  ])('rejects a changed source with %s', async (_, text) => {
+    await expect(loadJudiDomains(async () => text)).rejects.toThrow('JUDI domain sections');
+  });
+
+  it('rejects missing archive links and empty archives', async () => {
+    const noArchives = judi.replace(/^.*DomainArchive.*$/gm, '');
+
+    await expect(loadJudiDomains(async () => noArchives)).rejects.toThrow('No JUDI domain archives');
+
+    const emptyArchive = loadJudiDomains(readJudi({ [JUDI_PAGE]: judi, [`${JUDI_PAGE}/DomainArchive1`]: '' }));
+
+    await expect(emptyArchive).rejects.toThrow('No domains found in JUDI archive');
+  });
+
+  it('matches the most specific domain on DNS label boundaries', () => {
+    const domains = new Set(['example.org', 'shop.example.org']);
+
+    expect(matchDomain('//ORG.EXAMPLE.shop.www.:443', domains)).toBe('shop.example.org');
+    expect(matchDomain('http://org.example.www.', domains)).toBe('example.org');
+    expect(matchDomain('http://org.notexample.', domains)).toBeUndefined();
+    expect(matchDomain('ftp://org.example.', domains)).toBeUndefined();
+  });
+});
+
+describe('dump scan', () => {
+  const domains = new Set(['example.org', 'old.example', 'shop.example.org']);
+  const dump = (value: string) => Readable.from([gzipSync(value)]);
+  const readDumps = (page: string) => {
+    const tables = { page, externallinks: externalSql };
+    return async (table: keyof typeof tables) => dump(tables[table]);
+  };
+
+  it('joins by page id, deduplicates matches, and keeps articles only', async () => {
+    const result = await scanDumps(readDumps(pagesSql), domains);
+
+    expect(result).toStrictEqual([
+      { domain: 'example.org', articles: [{ id: 1, title: "טסט עם גרש ' (א)" }, { id: 2, title: 'עוד ערך' }] },
+      { domain: 'old.example', articles: [{ id: 1, title: "טסט עם גרש ' (א)" }] },
+      { domain: 'shop.example.org', articles: [{ id: 3, title: 'חנות' }] },
+    ]);
+  });
+
+  it.each([
+    ['missing insert', 'garbage', 'Missing or incomplete'],
+    ['unfinished insert', externalSql.replace(/;$/, ','), 'Missing or incomplete'],
+    ['invalid row', 'INSERT INTO `externallinks` VALUES (invalid);', 'Unexpected SQL row'],
+    ['extra SQL', `${externalSql}extra`, 'Unexpected SQL after'],
+  ])('rejects a dump with %s', async (_, sql, error) => {
+    await expect(scanDumps(async () => dump(sql), domains)).rejects.toThrow(error);
+  });
+
+  it('rejects an interrupted gzip download', async () => {
+    const compressed = gzipSync(externalSql).subarray(0, -4);
+
+    await expect(scanDumps(async () => Readable.from([compressed]), domains)).rejects.toThrow('unexpected end of file');
+  });
+
+  it('drops domains found exclusively outside the article namespace', async () => {
+    const result = await scanDumps(readDumps("INSERT INTO `page` VALUES (1,2,'User_page',0);"), domains);
+
+    expect(result).toStrictEqual([]);
+  });
+});
+
+describe('report Lambda', () => {
+  const baseFetch = jest.fn<typeof fetch>();
+  const reportPage = 'User:Sapper-bot/JUDI';
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.spyOn(globalThis, 'fetch').mockImplementation(baseFetch);
+    baseFetch.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.host === 'en.wikipedia.org') {
+        return new Response(url.searchParams.get('title') === JUDI_PAGE ? judi : archive);
+      }
+      const content = url.pathname.endsWith('/hewiki-latest-page.sql.gz') ? pagesSql : externalSql;
+      return new Response(Uint8Array.from(gzipSync(content)).buffer);
+    });
+    delete process.env.USURPED_DOMAINS_REPORT_PAGE;
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    delete process.env.USURPED_DOMAINS_REPORT_PAGE;
+  });
+
+  it('returns the report without using the editing API by default', async () => {
+    const result = await main();
+
+    expect(result).toMatchObject({ sourceDomains: 6, matchedDomains: 3, matchedArticles: 3 });
+    expect(result.report).toContain('[[Special:Redirect/page/1|<nowiki>טסט עם גרש \' (א)</nowiki>]]');
+    expect(result.report).toContain('<nowiki>example.org</nowiki>');
+    expect(result.report).not.toContain('https://example.org');
+    expect(wikiApi).not.toHaveBeenCalled();
+  });
+
+  it('caps the preview and discloses omitted domains and articles', () => {
+    const articles = Array.from({ length: 11 }, (_, id) => ({ id: id + 1, title: '<article>' }));
+    const findings = Array.from({ length: 201 }, (_, index) => ({ domain: `example${index}.org`, articles }));
+    const report = formatReport(findings, 231);
+
+    expect(report).toContain('מוצגים 200');
+    expect(report).toContain('ועוד 1');
+    expect(report).toContain('<nowiki>&lt;article></nowiki>');
+    expect(report).not.toContain('example200.org');
+  });
+
+  it('creates the configured report page if missing', async () => {
+    process.env.USURPED_DOMAINS_REPORT_PAGE = reportPage;
+    getPage.mockResolvedValueOnce({ missing: '' });
+    const { report } = await main();
+
+    expect(create).toHaveBeenCalledWith(reportPage, expect.any(String), report);
+    expect(edit).not.toHaveBeenCalled();
+  });
+
+  it('updates a previous bot report at its base revision and skips identical output', async () => {
+    process.env.USURPED_DOMAINS_REPORT_PAGE = reportPage;
+    const page = (content: string) => ({ revisions: [{ revid: 2, slots: { main: { '*': content } } }] });
+    getPage.mockResolvedValueOnce(page('<!-- Sapper-bot: JUDI report -->\nPrevious output'));
+    const { report } = await main();
+
+    expect(edit).toHaveBeenCalledWith(reportPage, expect.any(String), report, 2);
+
+    getPage.mockResolvedValueOnce(page(report));
+    await main();
+
+    expect(edit).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects overwriting a page without the report marker or a readable revision', async () => {
+    process.env.USURPED_DOMAINS_REPORT_PAGE = reportPage;
+    getPage.mockResolvedValueOnce({ revisions: [{ revid: 2, slots: { main: { '*': 'Editor notes' } } }] });
+
+    await expect(main()).rejects.toThrow('Report marker missing');
+
+    getPage.mockResolvedValueOnce({});
+
+    await expect(main()).rejects.toThrow('Missing revision');
+    expect(edit).not.toHaveBeenCalled();
+  });
+
+  it('fails on upstream errors without publishing partial data', async () => {
+    process.env.USURPED_DOMAINS_REPORT_PAGE = reportPage;
+    baseFetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+
+    await expect(main()).rejects.toThrow('HTTP 503');
+
+    baseFetch.mockResolvedValueOnce(new Response(judi))
+      .mockResolvedValueOnce(new Response(archive))
+      .mockResolvedValueOnce(new Response(null));
+
+    await expect(main()).rejects.toThrow('Missing body for externallinks dump');
+    expect(wikiApi).not.toHaveBeenCalled();
+  });
+});
