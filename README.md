@@ -12,10 +12,10 @@ This bot operates in the AWS environment, and updates the Hebrew Wikipedia.
 
 The bot compares JUDI and its linked domain archives with the latest Hebrew Wikipedia `externallinks` and `page`
 dumps. It matches hostnames and their subdomains, excludes public suffixes, and groups results by domain and article.
-The report shows up to 200 domains ranked by article count, with up to 10 example articles per domain. The scan
-uses no persistent state and makes no requests to the listed domains.
+The report lists every matched article under its domain and ranks domains by article count. The scan uses no
+persistent state and makes no requests to the listed domains.
 
-Preview without wiki credentials after `npm ci`:
+Preview after `npm ci` with `USER_NAME` and `PASSWORD` set:
 
 ```sh
 npm run build

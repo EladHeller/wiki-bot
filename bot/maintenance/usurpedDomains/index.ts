@@ -1,31 +1,26 @@
 import { Readable } from 'node:stream';
 import { contentFromPage, getUserAgent } from '../../utilities';
+import BaseWikiApi from '../../wiki/BaseWikiApi';
 import WikiApi from '../../wiki/WikiApi';
 import shabathProtectorDecorator from '../../decorators/shabathProtector';
 import { loadJudiDomains } from './judi';
 import { Finding, scanDumps } from './scan';
 
 const REPORT_PAGE = 'ויקיפדיה:בוט/קישורים חשודים';
-const REPORT_MARKER = '<!-- Sapper-bot: JUDI report -->';
 const SUMMARY = 'עדכון דוח קישורים חשודים לפי JUDI';
-const MAX_DOMAINS = 200;
-const MAX_ARTICLES_PER_DOMAIN = 10;
 
 export function formatReport(findings: Finding[], sourceDomains: number): string {
-  const rows = findings.slice(0, MAX_DOMAINS).map(({ domain, articles }) => {
-    const links = articles.slice(0, MAX_ARTICLES_PER_DOMAIN).map(({ id, title }) => (
+  const rows = findings.map(({ domain, articles }) => {
+    const links = articles.map(({ id, title }) => (
       `[[Special:Redirect/page/${id}|<nowiki>${title.replaceAll('<', '&lt;')}</nowiki>]]`
     ));
-    const omitted = articles.length - links.length;
-    return `* <code><nowiki>${domain}</nowiki></code> — ${links.join(', ')}${omitted ? ` ועוד ${omitted}` : ''}`;
+    return `* <code><nowiki>${domain}</nowiki></code> — ${links.join(', ')}`;
   });
 
-  const coverage = findings.length > rows.length ? ` מוצגים ${rows.length} הדומיינים עם מספר הערכים הגדול ביותר.` : '';
   return [
-    REPORT_MARKER,
     'הדוח מרכז קישורים מערכים בוויקיפדיה העברית לדומיינים שמופיעים ב־[[:en:Wikipedia:JUDI|JUDI]].',
     'ההתאמות מיועדות לבדיקה ידנית. הן מבוססות על דאמפים וייתכן שחלק מהקישורים כבר הוסרו.',
-    `נבדקו ${sourceDomains} דומיינים מרשימות JUDI ונמצאו ${findings.length} דומיינים מקושרים.${coverage}`,
+    `נבדקו ${sourceDomains} דומיינים מרשימות JUDI ונמצאו ${findings.length} דומיינים מקושרים.`,
     '',
     ...rows,
     '',
@@ -41,27 +36,23 @@ const publishReport = shabathProtectorDecorator(async (report: string) => {
   }
   const { content, revid } = contentFromPage(page);
   if (!revid) throw new Error(`Missing revision for report page: ${REPORT_PAGE}`);
-  if (!content?.startsWith(REPORT_MARKER)) throw new Error(`Report marker missing from page: ${REPORT_PAGE}`);
   if (content !== report) await api.edit(REPORT_PAGE, SUMMARY, report, revid);
 });
 
-async function fetchSource(url: string, timeoutMs: number): Promise<Response> {
-  const response = await fetch(url, {
-    headers: { 'User-Agent': getUserAgent() },
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (!response.ok) throw new Error(`Could not fetch ${url}: HTTP ${response.status}`);
-  return response;
-}
-
 export async function main({ dryRun = false }: { dryRun?: boolean } = {}) {
-  const domains = await loadJudiDomains(async (title) => {
-    const params = new URLSearchParams({ title, action: 'raw' });
-    return (await fetchSource(`https://en.wikipedia.org/w/index.php?${params}`, 30_000)).text();
-  });
+  const sourceApi = WikiApi(BaseWikiApi({
+    baseUrl: 'https://en.wikipedia.org/w/api.php',
+    assertBot: false,
+  }));
+  const domains = await loadJudiDomains(async (title) => (await sourceApi.articleContent(title)).content);
 
   const findings = await scanDumps(async (table) => {
-    const response = await fetchSource(`https://dumps.wikimedia.org/hewiki/latest/hewiki-latest-${table}.sql.gz`, 5 * 60_000);
+    const url = `https://dumps.wikimedia.org/hewiki/latest/hewiki-latest-${table}.sql.gz`;
+    const response = await fetch(url, {
+      headers: { 'User-Agent': getUserAgent() },
+      signal: AbortSignal.timeout(5 * 60_000),
+    });
+    if (!response.ok) throw new Error(`Could not fetch ${url}: HTTP ${response.status}`);
     if (!response.body) throw new Error(`Missing body for ${table} dump`);
     return Readable.from(response.body.values());
   }, domains);
