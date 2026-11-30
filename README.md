@@ -8,6 +8,25 @@ This bot operates in the AWS environment, and updates the Hebrew Wikipedia.
 * Update yearly reports data.
 * More tasks here - https://he.wikipedia.org/wiki/user:Sapper-bot
 
+### JUDI domain report (POC)
+
+The bot compares JUDI and its linked domain archives with the latest Hebrew Wikipedia `externallinks` and `page`
+dumps. It matches hostnames and their subdomains, excludes public suffixes, and groups results by domain and article.
+The report shows up to 200 domains ranked by article count, with up to 10 example articles per domain. The scan
+uses no persistent state and makes no requests to the listed domains.
+
+Preview without wiki credentials after `npm ci`:
+
+```sh
+npm run build
+BASE_URL=https://he.wikipedia.org BOT_NAME=Sapper-bot node --input-type=module -e \
+  'import { main } from "./dist/maintenance/usurpedDomains/index.js"; const { report } = await main({ dryRun: true }); console.log(report);'
+```
+
+Invoke the Lambda with `{}` to create or update the report at `ויקיפדיה:בוט/קישורים חשודים`. Invoke it with
+`{"dryRun":true}` to return the report without editing Wikipedia. The monthly schedule on the 15th at 08:00 UTC is
+disabled for the POC.
+
 ### AWS Architecture
 
 #### Scheduled Bots (e.g., Market Value, Kineret Level)

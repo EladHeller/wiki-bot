@@ -539,3 +539,16 @@ Resources:
             Name: inactive-knowledge-experts-scheduler
             Enabled: false
 
+  UsurpedDomainsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: usurped-domains-function
+      Handler: dist/maintenance/usurpedDomains/index.main
+      ReservedConcurrentExecutions: 1
+      Events:
+        Schedule:
+          Type: Schedule
+          Properties:
+            Schedule: cron(0 8 15 * ? *)
+            Name: usurped-domains-scheduler
+            Enabled: false
