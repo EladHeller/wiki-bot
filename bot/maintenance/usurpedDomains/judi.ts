@@ -13,6 +13,10 @@ function normalizeHostname(value: string): string {
     ? hostname : '';
 }
 
+function maskComments(wikitext: string): string {
+  return wikitext.replace(/<!--[^]*?(?:-->|$)/g, (comment) => comment.replace(/[^\r\n]/g, ' '));
+}
+
 function readDomains(wikitext: string): string[] {
   return [...wikitext.matchAll(/^[:*]+[ \t]+([^\s]+)[ \t]*$/gm)]
     .map(([, entry]) => normalizeHostname(entry))
@@ -20,9 +24,9 @@ function readDomains(wikitext: string): string[] {
 }
 
 export async function loadJudiDomains(readPage: (title: string) => Promise<string>): Promise<Set<string>> {
-  const main = (await readPage(JUDI_PAGE)).replace(/<!--[^]*?-->/g, '');
-  const pending = /^==\s*Domains to be usurped\s*==$/m.exec(main);
-  const processed = /^==\s*Domains already usurped\s*==$/m.exec(main);
+  const main = maskComments(await readPage(JUDI_PAGE));
+  const pending = /^==[ \t]*Domains to be usurped[ \t]*==[ \t]*$/m.exec(main);
+  const processed = /^==[ \t]*Domains already usurped[ \t]*==[ \t]*$/m.exec(main);
   if (!pending || !processed || pending.index >= processed.index) {
     throw new Error('JUDI domain sections were not found');
   }
@@ -36,7 +40,7 @@ export async function loadJudiDomains(readPage: (title: string) => Promise<strin
   const domains = new Set(readDomains(main.slice(pending.index, processed.index))
     .concat(readDomains(processedSection)));
   for (const archive of archives) {
-    const entries = readDomains((await readPage(`${JUDI_PAGE}/${archive}`)).replace(/<!--[^]*?-->/g, ''));
+    const entries = readDomains(maskComments(await readPage(`${JUDI_PAGE}/${archive}`)));
     if (!entries.length) throw new Error(`No domains found in JUDI archive ${archive}`);
     entries.forEach((entry) => domains.add(entry));
   }

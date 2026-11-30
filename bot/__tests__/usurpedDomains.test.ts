@@ -69,6 +69,37 @@ describe('domain source', () => {
     expect(read.mock.calls.map(([title]) => title)).toStrictEqual([JUDI_PAGE, `${JUDI_PAGE}/DomainArchive1`]);
   });
 
+  it('ignores commented domains and preserves token boundaries in the source and its archives', async () => {
+    const source = [
+      '<!--',
+      '==Domains already usurped==',
+      '-->',
+      '==Domains to be usurped== <!-- heading note -->',
+      '* active.org<!-- inline note -->',
+      '* frag<!-- inline note -->ment.org',
+      '* <!-<!-- separator -->- exposed.org',
+      '==Domains already usurped==',
+      '* [[WP:Long-term abuse/Judi/DomainArchive1]]',
+      '* [[WP:Long-term abuse/Judi/Domain<!-- separator -->Archive2]]',
+      '<!--',
+      '* [[WP:Long-term abuse/Judi/DomainArchive3]]',
+      '-->',
+    ].join('\n');
+    const archived = [
+      ':* archived.org',
+      ':* frag<!-- comment -->mented.org',
+      '<!--',
+      ':* hidden.org',
+      '-->',
+      '<!--',
+      ':* hidden-at-end.org',
+    ].join('\n');
+    const read = jest.fn(readJudi({ [JUDI_PAGE]: source, [`${JUDI_PAGE}/DomainArchive1`]: archived }));
+
+    await expect(loadJudiDomains(read)).resolves.toStrictEqual(new Set(['active.org', 'archived.org']));
+    expect(read.mock.calls.map(([title]) => title)).toStrictEqual([JUDI_PAGE, `${JUDI_PAGE}/DomainArchive1`]);
+  });
+
   it.each([
     ['missing pending section', judi.replace('Domains to be usurped', 'Pending')],
     ['missing processed section', judi.replace('Domains already usurped', 'Processed')],
