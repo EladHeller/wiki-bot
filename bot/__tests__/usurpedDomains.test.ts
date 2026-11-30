@@ -7,10 +7,15 @@ import { JUDI_PAGE, loadJudiDomains, matchDomain } from '../maintenance/usurpedD
 import { scanDumps } from '../maintenance/usurpedDomains/scan';
 import type { IWikiApi } from '../wiki/WikiApi';
 
+const articleContent = jest.fn<IWikiApi['articleContent']>();
 const getPage = jest.fn<() => Promise<unknown>>();
 const create = jest.fn<IWikiApi['create']>();
 const edit = jest.fn<IWikiApi['edit']>();
-const wikiApi = jest.fn(() => ({ getPage, create, edit }));
+const wikiApi = jest.fn(() => ({
+  articleContent, getPage, create, edit,
+}));
+const baseWikiApi = jest.fn();
+jest.unstable_mockModule('../wiki/BaseWikiApi', () => ({ default: baseWikiApi }));
 jest.unstable_mockModule('../wiki/WikiApi', () => ({ default: wikiApi }));
 jest.unstable_mockModule('../decorators/shabathProtector', () => ({
   default: (publish: unknown) => publish,
@@ -176,12 +181,10 @@ describe('report Lambda', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     jest.spyOn(globalThis, 'fetch').mockImplementation(baseFetch);
+    const pages = readJudi({ [JUDI_PAGE]: judi, [`${JUDI_PAGE}/DomainArchive1`]: archive });
+    articleContent.mockImplementation(async (title) => ({ content: await pages(title), revid: 1 }));
     baseFetch.mockImplementation(async (input) => {
-      const url = new URL(String(input));
-      if (url.host === 'en.wikipedia.org') {
-        return new Response(url.searchParams.get('title') === JUDI_PAGE ? judi : archive);
-      }
-      const content = url.pathname.endsWith('/hewiki-latest-page.sql.gz') ? pagesSql : externalSql;
+      const content = String(input).endsWith('/hewiki-latest-page.sql.gz') ? pagesSql : externalSql;
       return new Response(Uint8Array.from(gzipSync(content)).buffer);
     });
   });
@@ -197,7 +200,17 @@ describe('report Lambda', () => {
     expect(result.report).toContain('[[Special:Redirect/page/1|<nowiki>טסט עם גרש \' (א)</nowiki>]]');
     expect(result.report).toContain('<nowiki>example.org</nowiki>');
     expect(result.report).not.toContain('https://example.org');
-    expect(wikiApi).not.toHaveBeenCalled();
+    expect(getPage).not.toHaveBeenCalled();
+  });
+
+  it('reads JUDI and its archives via the English Wikipedia client', async () => {
+    await main({ dryRun: true });
+
+    expect(baseWikiApi).toHaveBeenCalledWith({
+      baseUrl: 'https://en.wikipedia.org/w/api.php',
+      assertBot: false,
+    });
+    expect(articleContent.mock.calls).toStrictEqual([[JUDI_PAGE], [`${JUDI_PAGE}/DomainArchive1`]]);
   });
 
   it('includes all domains and discloses omitted article examples', () => {
@@ -239,15 +252,18 @@ describe('report Lambda', () => {
   });
 
   it('fails on upstream errors without publishing partial data', async () => {
+    articleContent.mockRejectedValueOnce(new Error('Wiki API unavailable'));
+
+    await expect(main()).rejects.toThrow('Wiki API unavailable');
+    expect(baseFetch).not.toHaveBeenCalled();
+
     baseFetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
 
     await expect(main()).rejects.toThrow('HTTP 503');
 
-    baseFetch.mockResolvedValueOnce(new Response(judi))
-      .mockResolvedValueOnce(new Response(archive))
-      .mockResolvedValueOnce(new Response(null));
+    baseFetch.mockResolvedValueOnce(new Response(null));
 
     await expect(main()).rejects.toThrow('Missing body for externallinks dump');
-    expect(wikiApi).not.toHaveBeenCalled();
+    expect(getPage).not.toHaveBeenCalled();
   });
 });
