@@ -11,9 +11,7 @@ const SUMMARY = 'עדכון דוח קישורים חשודים לפי JUDI';
 
 export function formatReport(findings: Finding[], sourceDomains: number): string {
   const rows = findings.map(({ domain, articles }) => {
-    const links = articles.map(({ id, title }) => (
-      `[[Special:Redirect/page/${id}|<nowiki>${title.replaceAll('<', '&lt;')}</nowiki>]]`
-    ));
+    const links = articles.map(({ title }) => `[[${title}]]`);
     return `* <code><nowiki>${domain}</nowiki></code> — ${links.join(', ')}`;
   });
 

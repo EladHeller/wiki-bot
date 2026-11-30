@@ -197,7 +197,7 @@ describe('report Lambda', () => {
     const result = await main({ dryRun: true });
 
     expect(result).toMatchObject({ sourceDomains: 6, matchedDomains: 3, matchedArticles: 3 });
-    expect(result.report).toContain('[[Special:Redirect/page/1|<nowiki>טסט עם גרש \' (א)</nowiki>]]');
+    expect(result.report).toContain('[[טסט עם גרש \' (א)]]');
     expect(result.report).toContain('<nowiki>example.org</nowiki>');
     expect(result.report).not.toContain('https://example.org');
     expect(getPage).not.toHaveBeenCalled();
@@ -214,12 +214,12 @@ describe('report Lambda', () => {
   });
 
   it('includes all domains and their matching articles', () => {
-    const articles = Array.from({ length: 11 }, (_, id) => ({ id: id + 1, title: '<article>' }));
+    const articles = Array.from({ length: 11 }, (_, id) => ({ id: id + 1, title: `ערך ${id + 1}` }));
     const findings = Array.from({ length: 201 }, (_, index) => ({ domain: `example${index}.org`, articles }));
     const report = formatReport(findings, 231);
 
-    expect(report).toContain('[[Special:Redirect/page/11|');
-    expect(report).toContain('<nowiki>&lt;article></nowiki>');
+    expect(report).toContain('[[ערך 11]]');
+    expect(report).not.toContain('Special:Redirect/page/');
     expect(report).toContain('example200.org');
   });
 
