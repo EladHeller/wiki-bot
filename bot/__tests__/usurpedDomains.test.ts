@@ -200,15 +200,14 @@ describe('report Lambda', () => {
     expect(wikiApi).not.toHaveBeenCalled();
   });
 
-  it('caps the preview and discloses omitted domains and articles', () => {
+  it('includes all domains and discloses omitted article examples', () => {
     const articles = Array.from({ length: 11 }, (_, id) => ({ id: id + 1, title: '<article>' }));
     const findings = Array.from({ length: 201 }, (_, index) => ({ domain: `example${index}.org`, articles }));
     const report = formatReport(findings, 231);
 
-    expect(report).toContain('מוצגים 200');
     expect(report).toContain('ועוד 1');
     expect(report).toContain('<nowiki>&lt;article></nowiki>');
-    expect(report).not.toContain('example200.org');
+    expect(report).toContain('example200.org');
   });
 
   it('creates the report page if missing on an empty Lambda event', async () => {
@@ -219,9 +218,9 @@ describe('report Lambda', () => {
     expect(edit).not.toHaveBeenCalled();
   });
 
-  it('updates a previous bot report at its base revision and skips identical output', async () => {
+  it('updates the report at its base revision and skips identical output', async () => {
     const page = (content: string) => ({ revisions: [{ revid: 2, slots: { main: { '*': content } } }] });
-    getPage.mockResolvedValueOnce(page('<!-- Sapper-bot: JUDI report -->\nPrevious output'));
+    getPage.mockResolvedValueOnce(page('Previous output'));
     const { report } = await main();
 
     expect(edit).toHaveBeenCalledWith(reportPage, expect.any(String), report, 2);
@@ -232,11 +231,7 @@ describe('report Lambda', () => {
     expect(edit).toHaveBeenCalledTimes(1);
   });
 
-  it('rejects overwriting a page without the report marker or a readable revision', async () => {
-    getPage.mockResolvedValueOnce({ revisions: [{ revid: 2, slots: { main: { '*': 'Editor notes' } } }] });
-
-    await expect(main()).rejects.toThrow('Report marker missing');
-
+  it('rejects overwriting the report without a readable revision', async () => {
     getPage.mockResolvedValueOnce({});
 
     await expect(main()).rejects.toThrow('Missing revision');

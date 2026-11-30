@@ -6,13 +6,11 @@ import { loadJudiDomains } from './judi';
 import { Finding, scanDumps } from './scan';
 
 const REPORT_PAGE = 'ויקיפדיה:בוט/קישורים חשודים';
-const REPORT_MARKER = '<!-- Sapper-bot: JUDI report -->';
 const SUMMARY = 'עדכון דוח קישורים חשודים לפי JUDI';
-const MAX_DOMAINS = 200;
 const MAX_ARTICLES_PER_DOMAIN = 10;
 
 export function formatReport(findings: Finding[], sourceDomains: number): string {
-  const rows = findings.slice(0, MAX_DOMAINS).map(({ domain, articles }) => {
+  const rows = findings.map(({ domain, articles }) => {
     const links = articles.slice(0, MAX_ARTICLES_PER_DOMAIN).map(({ id, title }) => (
       `[[Special:Redirect/page/${id}|<nowiki>${title.replaceAll('<', '&lt;')}</nowiki>]]`
     ));
@@ -20,12 +18,10 @@ export function formatReport(findings: Finding[], sourceDomains: number): string
     return `* <code><nowiki>${domain}</nowiki></code> — ${links.join(', ')}${omitted ? ` ועוד ${omitted}` : ''}`;
   });
 
-  const coverage = findings.length > rows.length ? ` מוצגים ${rows.length} הדומיינים עם מספר הערכים הגדול ביותר.` : '';
   return [
-    REPORT_MARKER,
     'הדוח מרכז קישורים מערכים בוויקיפדיה העברית לדומיינים שמופיעים ב־[[:en:Wikipedia:JUDI|JUDI]].',
     'ההתאמות מיועדות לבדיקה ידנית. הן מבוססות על דאמפים וייתכן שחלק מהקישורים כבר הוסרו.',
-    `נבדקו ${sourceDomains} דומיינים מרשימות JUDI ונמצאו ${findings.length} דומיינים מקושרים.${coverage}`,
+    `נבדקו ${sourceDomains} דומיינים מרשימות JUDI ונמצאו ${findings.length} דומיינים מקושרים.`,
     '',
     ...rows,
     '',
@@ -41,7 +37,6 @@ const publishReport = shabathProtectorDecorator(async (report: string) => {
   }
   const { content, revid } = contentFromPage(page);
   if (!revid) throw new Error(`Missing revision for report page: ${REPORT_PAGE}`);
-  if (!content?.startsWith(REPORT_MARKER)) throw new Error(`Report marker missing from page: ${REPORT_PAGE}`);
   if (content !== report) await api.edit(REPORT_PAGE, SUMMARY, report, revid);
 });
 
