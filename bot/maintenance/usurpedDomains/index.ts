@@ -5,6 +5,7 @@ import shabathProtectorDecorator from '../../decorators/shabathProtector';
 import { loadJudiDomains } from './judi';
 import { Finding, scanDumps } from './scan';
 
+const REPORT_PAGE = 'ויקיפדיה:בוט/קישורים חשודים';
 const REPORT_MARKER = '<!-- Sapper-bot: JUDI report -->';
 const SUMMARY = 'עדכון דוח קישורים חשודים לפי JUDI';
 const MAX_DOMAINS = 200;
@@ -31,17 +32,17 @@ export function formatReport(findings: Finding[], sourceDomains: number): string
   ].join('\n');
 }
 
-const publishReport = shabathProtectorDecorator(async (title: string, report: string) => {
+const publishReport = shabathProtectorDecorator(async (report: string) => {
   const api = WikiApi();
-  const page = await api.getPage(title);
+  const page = await api.getPage(REPORT_PAGE);
   if (page.missing != null) {
-    await api.create(title, SUMMARY, report);
+    await api.create(REPORT_PAGE, SUMMARY, report);
     return;
   }
   const { content, revid } = contentFromPage(page);
-  if (!revid) throw new Error(`Missing revision for report page: ${title}`);
-  if (!content?.startsWith(REPORT_MARKER)) throw new Error(`Report marker missing from page: ${title}`);
-  if (content !== report) await api.edit(title, SUMMARY, report, revid);
+  if (!revid) throw new Error(`Missing revision for report page: ${REPORT_PAGE}`);
+  if (!content?.startsWith(REPORT_MARKER)) throw new Error(`Report marker missing from page: ${REPORT_PAGE}`);
+  if (content !== report) await api.edit(REPORT_PAGE, SUMMARY, report, revid);
 });
 
 async function fetchSource(url: string, timeoutMs: number): Promise<Response> {
@@ -53,7 +54,7 @@ async function fetchSource(url: string, timeoutMs: number): Promise<Response> {
   return response;
 }
 
-export async function main() {
+export async function main({ dryRun = false }: { dryRun?: boolean } = {}) {
   const domains = await loadJudiDomains(async (title) => {
     const params = new URLSearchParams({ title, action: 'raw' });
     return (await fetchSource(`https://en.wikipedia.org/w/index.php?${params}`, 30_000)).text();
@@ -67,8 +68,7 @@ export async function main() {
 
   const matchedArticles = new Set(findings.flatMap(({ articles }) => articles.map(({ id }) => id))).size;
   const report = formatReport(findings, domains.size);
-  const reportPage = process.env.USURPED_DOMAINS_REPORT_PAGE?.trim();
-  if (reportPage) await publishReport(reportPage, report);
+  if (!dryRun) await publishReport(report);
   console.log(`Found ${findings.length} JUDI domains linked from ${matchedArticles} articles (source: ${domains.size} domains)`);
   return {
     sourceDomains: domains.size, matchedDomains: findings.length, matchedArticles, report,

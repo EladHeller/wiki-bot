@@ -171,7 +171,7 @@ describe('dump scan', () => {
 
 describe('report Lambda', () => {
   const baseFetch = jest.fn<typeof fetch>();
-  const reportPage = 'User:Sapper-bot/JUDI';
+  const reportPage = 'ויקיפדיה:בוט/קישורים חשודים';
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -184,16 +184,14 @@ describe('report Lambda', () => {
       const content = url.pathname.endsWith('/hewiki-latest-page.sql.gz') ? pagesSql : externalSql;
       return new Response(Uint8Array.from(gzipSync(content)).buffer);
     });
-    delete process.env.USURPED_DOMAINS_REPORT_PAGE;
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
-    delete process.env.USURPED_DOMAINS_REPORT_PAGE;
   });
 
-  it('returns the report without using the editing API by default', async () => {
-    const result = await main();
+  it('returns the report without using the editing API in a dry run', async () => {
+    const result = await main({ dryRun: true });
 
     expect(result).toMatchObject({ sourceDomains: 6, matchedDomains: 3, matchedArticles: 3 });
     expect(result.report).toContain('[[Special:Redirect/page/1|<nowiki>טסט עם גרש \' (א)</nowiki>]]');
@@ -213,17 +211,15 @@ describe('report Lambda', () => {
     expect(report).not.toContain('example200.org');
   });
 
-  it('creates the configured report page if missing', async () => {
-    process.env.USURPED_DOMAINS_REPORT_PAGE = reportPage;
+  it('creates the report page if missing on an empty Lambda event', async () => {
     getPage.mockResolvedValueOnce({ missing: '' });
-    const { report } = await main();
+    const { report } = await main({});
 
     expect(create).toHaveBeenCalledWith(reportPage, expect.any(String), report);
     expect(edit).not.toHaveBeenCalled();
   });
 
   it('updates a previous bot report at its base revision and skips identical output', async () => {
-    process.env.USURPED_DOMAINS_REPORT_PAGE = reportPage;
     const page = (content: string) => ({ revisions: [{ revid: 2, slots: { main: { '*': content } } }] });
     getPage.mockResolvedValueOnce(page('<!-- Sapper-bot: JUDI report -->\nPrevious output'));
     const { report } = await main();
@@ -237,7 +233,6 @@ describe('report Lambda', () => {
   });
 
   it('rejects overwriting a page without the report marker or a readable revision', async () => {
-    process.env.USURPED_DOMAINS_REPORT_PAGE = reportPage;
     getPage.mockResolvedValueOnce({ revisions: [{ revid: 2, slots: { main: { '*': 'Editor notes' } } }] });
 
     await expect(main()).rejects.toThrow('Report marker missing');
@@ -249,7 +244,6 @@ describe('report Lambda', () => {
   });
 
   it('fails on upstream errors without publishing partial data', async () => {
-    process.env.USURPED_DOMAINS_REPORT_PAGE = reportPage;
     baseFetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
 
     await expect(main()).rejects.toThrow('HTTP 503');
