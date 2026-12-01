@@ -1,0 +1,96 @@
+name: Rebase develop on master
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Calculate the rebase without updating develop
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: rebase-develop
+  cancel-in-progress: false
+
+jobs:
+  rebase:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: develop-sync
+      deployment: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Rebase develop
+        id: rebase
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          git fetch origin master develop
+          master=$(git rev-parse refs/remotes/origin/master)
+          develop=$(git rev-parse refs/remotes/origin/develop)
+          if git merge-base --is-ancestor "$master" "$develop"; then
+            echo 'develop is already based on master.'
+            exit 0
+          fi
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch --detach "$develop"
+
+          merged_prs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" --paginate \
+            -f state=closed -f base=master -f head="$GITHUB_REPOSITORY_OWNER:develop" -F per_page=100 \
+            --jq '.[] | select(.merged_at != null) | [.merge_commit_sha, .head.sha] | @tsv')
+
+          base=$(git merge-base "$master" "$develop")
+          released=$base
+          while IFS=$'\t' read -r merge_commit pr_head; do
+            if [[ -n "$pr_head" ]] &&
+              git merge-base --is-ancestor "$pr_head" "$develop" &&
+              git merge-base --is-ancestor "$merge_commit" "$master" &&
+              ! git merge-base --is-ancestor "$pr_head" "$released"; then
+              released=$pr_head
+            fi
+          done <<< "$merged_prs"
+
+          if [[ "$released" == "$base" ]]; then
+            git rebase --rebase-merges "$master"
+          else
+            # Exclude commits from both master and the develop history already released via squash.
+            upstream=$(git commit-tree "$master^{tree}" -p "$master" -p "$released" -m 'Rebase boundary')
+            git rebase --rebase-merges=rebase-cousins --onto "$master" "$upstream"
+          fi
+
+          echo "previous_head=$develop" >> "$GITHUB_OUTPUT"
+
+      - name: Create develop sync token
+        id: app
+        if: steps.rebase.outputs.previous_head != '' && !inputs.dry_run
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.DEVELOP_REBASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DEVELOP_REBASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
+      - name: Update develop
+        if: steps.rebase.outputs.previous_head != '' && !inputs.dry_run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PREVIOUS_HEAD: ${{ steps.rebase.outputs.previous_head }}
+        run: git push --force-with-lease="refs/heads/develop:$PREVIOUS_HEAD" origin HEAD:refs/heads/develop
