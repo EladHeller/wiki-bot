@@ -135,13 +135,13 @@ describe('usMarketValue', () => {
     it('combines multiple Wikidata listings and template-only companies', async () => {
       jest.mocked(companiesWithTicker).mockResolvedValue([
         {
-          companyLabel: 'Apple', exchangeShortName: 'NASDAQ', articleName: 'AAPL', ticker: 'AAPL', exchangeLabel: 'NASDAQ', companyId: 'Q1',
+          exchangeShortName: 'NASDAQ', articleName: 'AAPL', ticker: 'AAPL', exchangeLabel: 'NASDAQ', companyId: 'Q1',
         },
         {
-          companyLabel: 'Apple', exchangeShortName: 'FRA', articleName: 'AAPL', ticker: 'APC', exchangeLabel: 'Frankfurt', companyId: 'Q1',
+          exchangeShortName: 'FRA', articleName: 'AAPL', ticker: 'APC', exchangeLabel: 'Frankfurt', companyId: 'Q1',
         },
         {
-          companyLabel: 'Only Wikidata', exchangeShortName: 'NYSE', articleName: 'Only Wikidata', ticker: 'WD', exchangeLabel: 'NYSE', companyId: 'Q2',
+          exchangeShortName: 'NYSE', articleName: 'Only Wikidata', ticker: 'WD', exchangeLabel: 'NYSE', companyId: 'Q2',
         },
       ]);
       jest.mocked(getTickerFromWikiPage).mockImplementation((page) => page.title);

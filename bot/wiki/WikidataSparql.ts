@@ -1,16 +1,16 @@
 import { getUserAgent } from '../utilities';
 
 export async function querySparql(query: string): Promise<Record<string, string>[]> {
-  const res = await fetch(`https://query.wikidata.org/sparql?query=${encodeURIComponent(query)}&format=json`, {
+  const res = await fetch(`https://query-next.wikidata.org/sparql?query=${encodeURIComponent(query)}`, {
     headers: {
+      Accept: 'application/sparql-results+json',
       'User-Agent': getUserAgent(),
     },
   });
   if (!res.ok) {
-    throw new Error(`Failed to query sql: ${await res.text()}`);
+    throw new Error(`Wikidata SPARQL query failed (HTTP ${res.status}): ${await res.text()}`);
   }
   const data = await res.json();
-  console.debug(`Response returns from ${res.headers.get('x-served-by')} host`);
   return data.results.bindings.map(
     (binding: Record<string, { value: string }>) => Object.fromEntries(
       Object.entries(binding).map((entry) => [entry[0], entry[1].value]),
@@ -30,26 +30,23 @@ function companiesWithMayaIdQuery() {
     }
   
     BIND(STRAFTER(STR(?entity), "entity/") AS ?entityId) .
-  
-    SERVICE wikibase:label { bd:serviceParam wikibase:language "he,en" ; }
   }`;
 }
 
 function personWithBirthdayInDayQuery(day: number, month: number) {
   return `
-  SELECT ?person ?personLabel ?birthDate ?hebrewArticle WHERE {
+  SELECT DISTINCT ?hebrewArticle WHERE {
+    ?hebrewArticle schema:isPartOf <https://he.wikipedia.org/>;
+      schema:about ?person.
     ?person wdt:P31 wd:Q5;
       wdt:P569 ?birthDate.
-    FILTER(((MONTH(?birthDate)) = ${month} ) && ((DAY(?birthDate)) = ${day} ))
-    FILTER(NOT EXISTS { ?person wdt:P570 ?deathDate. })
-    ?hebrewArticle schema:about ?person;
-      schema:isPartOf <https://he.wikipedia.org/>.
-    SERVICE wikibase:label { bd:serviceParam wikibase:language "he". }
+    FILTER(MONTH(?birthDate) = ${month} && DAY(?birthDate) = ${day})
+    FILTER NOT EXISTS { ?person wdt:P570 ?deathDate. }
   }`;
 }
 
 function companiesWithTickerQuery() {
-  return `SELECT ?companyId ?companyLabel ?exchangeLabel ?exchangeShortName ?ticker ?articleName WHERE {
+  return `SELECT ?companyId ?exchangeLabel ?exchangeShortName ?ticker ?articleName WHERE {
       ?company p:P414 ?statement.
       ?statement ps:P414 ?exchange.
       OPTIONAL { ?statement pq:P249 ?ticker. }
@@ -80,23 +77,16 @@ export async function companiesWithMayaId(): Promise<CompaniesWithMayaIdResult[]
 }
 
 export type PersonWithBirthdayInDayResult = {
-  person: string;
-  personLabel: string;
-  birthDate: string;
   hebrewArticle: string;
 }
 export async function personWithBirthdayInDay(day: number, month: number): Promise<PersonWithBirthdayInDayResult[]> {
   return querySparql(personWithBirthdayInDayQuery(day, month)).then((results) => results.map((result) => ({
-    person: result.person,
-    personLabel: result.personLabel,
-    birthDate: result.birthDate,
     hebrewArticle: result.hebrewArticle,
   })));
 }
 
 export type CompaniesWithTickerResult = {
   companyId: string;
-  companyLabel: string;
   exchangeLabel: string;
   exchangeShortName: string;
   ticker: string;
@@ -106,7 +96,6 @@ export type CompaniesWithTickerResult = {
 export async function companiesWithTicker(): Promise<CompaniesWithTickerResult[]> {
   return querySparql(companiesWithTickerQuery()).then((results) => results.map((result) => ({
     companyId: result.companyId,
-    companyLabel: result.companyLabel,
     exchangeLabel: result.exchangeLabel,
     exchangeShortName: result.exchangeShortName,
     ticker: result.ticker,
