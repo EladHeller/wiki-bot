@@ -54,7 +54,7 @@ jobs:
           if [ -f experiment-output/bot-help/report.md ]; then
             cat experiment-output/bot-help/report.md >> "$GITHUB_STEP_SUMMARY"
           fi
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: bot-help-experiment-${{ matrix.model }}
