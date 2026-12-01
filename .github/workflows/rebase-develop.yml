@@ -12,7 +12,7 @@ on:
         default: false
 
 permissions:
-  contents: read
+  contents: write
   pull-requests: read
 
 concurrency:
@@ -24,14 +24,10 @@ jobs:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment:
-      name: develop-sync
-      deployment: false
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          persist-credentials: false
 
       - name: Rebase develop
         id: rebase
@@ -39,7 +35,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh auth setup-git
           git fetch origin master develop
           master=$(git rev-parse refs/remotes/origin/master)
           develop=$(git rev-parse refs/remotes/origin/develop)
@@ -60,6 +55,8 @@ jobs:
           released=$base
           while IFS=$'\t' read -r merge_commit pr_head; do
             if [[ -n "$pr_head" ]] &&
+              git cat-file -e "$pr_head^{commit}" 2>/dev/null &&
+              git cat-file -e "$merge_commit^{commit}" 2>/dev/null &&
               git merge-base --is-ancestor "$pr_head" "$develop" &&
               git merge-base --is-ancestor "$merge_commit" "$master" &&
               ! git merge-base --is-ancestor "$pr_head" "$released"; then
@@ -77,20 +74,9 @@ jobs:
 
           echo "previous_head=$develop" >> "$GITHUB_OUTPUT"
 
-      - name: Create develop sync token
-        id: app
-        if: steps.rebase.outputs.previous_head != '' && !inputs.dry_run
-        uses: actions/create-github-app-token@v3
-        with:
-          client-id: ${{ vars.DEVELOP_REBASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.DEVELOP_REBASE_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-workflows: write
-
       - name: Update develop
         if: steps.rebase.outputs.previous_head != '' && !inputs.dry_run
         shell: bash
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
           PREVIOUS_HEAD: ${{ steps.rebase.outputs.previous_head }}
         run: git push --force-with-lease="refs/heads/develop:$PREVIOUS_HEAD" origin HEAD:refs/heads/develop
