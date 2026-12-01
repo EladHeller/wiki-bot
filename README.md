@@ -79,6 +79,12 @@ graph TD
     TagBotPlaywrightLambda --> WikipediaAPI
 ```
 
+### TypeScript
+
+The `build` and `type-check` scripts use TypeScript 7 via `typescript-native`.
+`ts-jest` and `typescript-eslint` still resolve `typescript` to 6 for its compiler API.
+[Issue #1327](https://github.com/EladHeller/wiki-bot/issues/1327) tracks when both tools can move to TypeScript 7.
+
 ### CI - CD
 CI run on each PR before merging to master. After merging, CD run to updates production environment.
 
