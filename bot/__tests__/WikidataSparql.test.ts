@@ -39,6 +39,7 @@ describe('queries to Wikidata over SPARQL', () => {
       Accept: 'application/sparql-results+json',
       'User-Agent': 'Test-bot/1.0 (https://he.wikipedia.org/wiki/User:Test-bot)',
     });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('selects distinct Hebrew articles for the given birthday', async () => {
@@ -77,11 +78,52 @@ describe('queries to Wikidata over SPARQL', () => {
     }]);
   });
 
-  it('reports SPARQL errors with the HTTP status', async () => {
-    fetchMock.mockResolvedValue(new Response('query deadline exceeded', { status: 504 }));
+  it.each([502, 503, 504])('tries Blazegraph once when the Maya query gets HTTP %i from QLever', async (status) => {
+    fetchMock
+      .mockResolvedValueOnce(new Response('no healthy upstream', { status }))
+      .mockResolvedValueOnce(Response.json({
+        results: { bindings: [{ entityId: { value: 'Q1' }, mayaId: { value: '10' } }] },
+      }));
+
+    const results = await companiesWithMayaId();
+    const [[primaryUrl, requestOptions]] = fetchMock.mock.calls;
+    const expectedFallbackUrl = String(primaryUrl).replace(
+      'https://query-next.wikidata.org',
+      'https://query.wikidata.org',
+    );
+
+    expect(results).toStrictEqual([
+      { entityId: 'Q1', mayaId: '10', articleName: undefined },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenNthCalledWith(2, expectedFallbackUrl, requestOptions);
+  });
+
+  it('reports an error from the fallback endpoint', async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response('no healthy upstream', { status: 503 }))
+      .mockResolvedValueOnce(new Response('query deadline exceeded', { status: 504 }));
 
     await expect(companiesWithMayaId()).rejects.toThrow(
       'Wikidata SPARQL query failed (HTTP 504): query deadline exceeded',
     );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports a bad Maya query without falling back', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('invalid query', { status: 400 }));
+
+    await expect(companiesWithMayaId()).rejects.toThrow('Wikidata SPARQL query failed (HTTP 400): invalid query');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['birthdays', () => personWithBirthdayInDay(1, 1)],
+    ['stock tickers', companiesWithTicker],
+  ])('reports an outage without falling back for %s', async (name, query) => {
+    fetchMock.mockResolvedValueOnce(new Response('no healthy upstream', { status: 503 }));
+
+    await expect(query()).rejects.toThrow('Wikidata SPARQL query failed (HTTP 503): no healthy upstream');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
