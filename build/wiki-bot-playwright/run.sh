@@ -6,5 +6,5 @@ docker run --platform linux/arm64 -d -v ~/.aws-lambda-rie:/aws-lambda -p 9000:80
     -e USER_NAME=$USER_NAME \
     -e PASSWORD=$PASSWORD \
     wiki-bot-playwright \
-        /usr/local/bin/npx aws-lambda-ric "$HANDLER"
+        /usr/local/bin/wiki-bot-lambda "$HANDLER"
 set +a
