@@ -23,7 +23,7 @@ Parameters:
 
 Globals:
   Function:
-    Runtime: nodejs24.x
+    Runtime: nodejs26.x
     Timeout: 900
     MemorySize: 1024
     CodeUri:
