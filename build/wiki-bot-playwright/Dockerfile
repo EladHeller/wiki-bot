@@ -40,12 +40,14 @@ RUN npm run build && \
     rm -rf ./package-lock.json ./scripts && \
     cd ..
 
-RUN npm install aws-lambda-ric@3.3.0
+RUN npm install aws-lambda-ric@4.0.2
 
 COPY --from=playwright-browsers /ms-playwright /ms-playwright
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 
-ENTRYPOINT ["/usr/local/bin/npx", "aws-lambda-ric"]
+COPY --chmod=755 build/wiki-bot-playwright/entrypoint.sh /usr/local/bin/wiki-bot-lambda
+
+ENTRYPOINT ["/usr/local/bin/wiki-bot-lambda"]
 
 CMD ["dist/ironSwords/index.main"]
