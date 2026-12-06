@@ -1,12 +1,18 @@
 import { getUserAgent } from '../utilities';
 
-export async function querySparql(query: string): Promise<Record<string, string>[]> {
-  const res = await fetch(`https://query-next.wikidata.org/sparql?query=${encodeURIComponent(query)}`, {
+export async function querySparql(query: string, fallbackEndpoint?: string): Promise<Record<string, string>[]> {
+  const search = `?query=${encodeURIComponent(query)}`;
+  const options = {
     headers: {
       Accept: 'application/sparql-results+json',
       'User-Agent': getUserAgent(),
     },
-  });
+  };
+  let res = await fetch(`https://query-next.wikidata.org/sparql${search}`, options);
+  if (fallbackEndpoint && [502, 503, 504].includes(res.status)) {
+    await res.text();
+    res = await fetch(`${fallbackEndpoint}${search}`, options);
+  }
   if (!res.ok) {
     throw new Error(`Wikidata SPARQL query failed (HTTP ${res.status}): ${await res.text()}`);
   }
@@ -69,11 +75,12 @@ export type CompaniesWithMayaIdResult = {
 }
 
 export async function companiesWithMayaId(): Promise<CompaniesWithMayaIdResult[]> {
-  return querySparql(companiesWithMayaIdQuery()).then((results) => results.map((result) => ({
-    entityId: result.entityId,
-    mayaId: result.mayaId,
-    articleName: result.articleName,
-  })));
+  return querySparql(companiesWithMayaIdQuery(), 'https://query.wikidata.org/sparql')
+    .then((results) => results.map((result) => ({
+      entityId: result.entityId,
+      mayaId: result.mayaId,
+      articleName: result.articleName,
+    })));
 }
 
 export type PersonWithBirthdayInDayResult = {
