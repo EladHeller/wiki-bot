@@ -1,6 +1,6 @@
 FROM mcr.microsoft.com/playwright:v1.64.1-jammy AS playwright-browsers
 
-FROM node:24
+FROM node:26
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     cmake \
