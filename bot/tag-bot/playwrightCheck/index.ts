@@ -2,6 +2,7 @@ import {
   Browser, BrowserContext, Page, Response as PlaywrightResponse, chromium,
 } from 'playwright';
 import botLoggerDecorator from '../../decorators/botLoggerDecorator';
+import { withRun } from '../../runHistory/identity';
 import getChromiumLaunchOptions from '../../utilities/playwright';
 import WikiApi, { IWikiApi } from '../../wiki/WikiApi';
 import { classifyLinkStatus, LinkCheckState } from '../actions/externalLinkChecker';
@@ -27,6 +28,7 @@ export type PlaywrightLinkCheckRequest = {
   title?: string;
   commentSummary?: string;
   commentId?: string;
+  runId?: string;
 };
 
 export type PlaywrightLinkCheckResponse = {
@@ -166,7 +168,8 @@ export async function handleQueueMessage(api: IWikiApi, body: string) {
   const content = sections.length === 0 ? summary : `${summary}\n\n${sections.join('\n\n')}`;
 
   if (message.title && message.commentSummary && message.commentId) {
-    await api.addComment(message.title, message.commentSummary, content, message.commentId);
+    const { title, commentSummary, commentId } = message;
+    await withRun(message.runId, () => api.addComment(title, commentSummary, content, commentId));
   }
 }
 

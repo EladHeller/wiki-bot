@@ -115,6 +115,9 @@ async function main() {
       ParameterKey: 'WikiBotName',
       ParameterValue: process.env.BOT_NAME,
     }, {
+      ParameterKey: 'WikiRunToolName',
+      ParameterValue: process.env.WIKI_RUN_HISTORY_TOOL_NAME ?? '',
+    }, {
       ParameterKey: 'WikiProtectUserName',
       ParameterValue: process.env.PROTECT_USER_NAME,
     }, {
@@ -165,6 +168,12 @@ async function main() {
     }, {
       ParameterKey: 'WikiBotName',
       ParameterValue: process.env.BOT_NAME,
+    }, {
+      ParameterKey: 'WikiRunToolName',
+      ParameterValue: process.env.WIKI_RUN_HISTORY_TOOL_NAME ?? '',
+    }, {
+      ParameterKey: 'WikiRunHistoryRegion',
+      ParameterValue: region,
     }],
     ['CAPABILITY_NAMED_IAM', 'CAPABILITY_AUTO_EXPAND'],
   );

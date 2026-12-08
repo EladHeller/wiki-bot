@@ -114,3 +114,24 @@ IAM role with the deployment permissions and this trust policy:
 ```
 
 Set `AWS_ROLE_ARN` as a GitHub Actions variable on the `production` environment.
+### Run history
+
+The production deployment outputs `RunHistoryUrl` from the primary `wiki-bot` stack. It serves
+`/run/<runId>` directly from AWS. To make that URL reachable from MediaWiki edit summaries, create one Toolforge
+tool and run its [shared HTTP redirect container](https://wikitech.wikimedia.org/wiki/Tool:Containers#Redirect_container).
+Set `REDIRECT_HOST` to the hostname of `RunHistoryUrl` (or a public AWS domain in front of it).
+The default redirect path preserves `/run/<runId>`. Once the redirect is ready, set the GitHub repository variable
+`WIKI_RUN_HISTORY_TOOL_NAME` to the Toolforge tool name and deploy. An empty value leaves the run links disabled.
+
+Scheduled invocations get a random run ID. Set `runId` in a manual Lambda event to choose the ID, or run
+`npm run dev -- --run-id=example-run` locally. The same supplied ID intentionally groups activities together.
+For local writes, set `RUN_HISTORY_TOOL_NAME`, `RUN_HISTORY_QUEUE_URL` (the `wiki-bot-run-history` SQS queue URL),
+and `RUN_HISTORY_REGION` in `.env` and use AWS credentials allowed to send messages to that queue.
+When the tool name is set, a failed enqueue stops the affected write before it is sent to MediaWiki.
+
+The producer queues one lookup window per active minute, wiki and authenticated account before writing to the wiki.
+The collector retries failed lookups through SQS and indexes matching public revision and log IDs in DynamoDB.
+The delayed lookup covers writes accepted before the bot process died or the HTTP response was lost.
+Run pages can take a few minutes to fill in. They show 50 actions per page and check visibility against the public
+wiki API when opened, so a later suppression is reflected. Purges, local dry runs, and existing diagnostic log
+writes from the logger decorator do not add run-history entries.

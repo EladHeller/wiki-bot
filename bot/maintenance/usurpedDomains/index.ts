@@ -1,4 +1,5 @@
 import { Readable } from 'node:stream';
+import { withRun } from '../../runHistory/identity';
 import { contentFromPage, getUserAgent } from '../../utilities';
 import BaseWikiApi from '../../wiki/BaseWikiApi';
 import WikiApi from '../../wiki/WikiApi';
@@ -37,7 +38,7 @@ const publishReport = shabathProtectorDecorator(async (report: string) => {
   if (content !== report) await api.edit(REPORT_PAGE, SUMMARY, report, revid);
 });
 
-export async function main({ dryRun = false }: { dryRun?: boolean } = {}) {
+async function reportDomains(dryRun: boolean) {
   const sourceApi = WikiApi(BaseWikiApi({
     baseUrl: 'https://en.wikipedia.org/w/api.php',
     assertBot: false,
@@ -62,4 +63,8 @@ export async function main({ dryRun = false }: { dryRun?: boolean } = {}) {
   return {
     sourceDomains: domains.size, matchedDomains: findings.length, matchedArticles, report,
   };
+}
+
+export async function main({ dryRun = false, runId }: { dryRun?: boolean; runId?: string } = {}) {
+  return withRun(runId, () => reportDomains(dryRun));
 }

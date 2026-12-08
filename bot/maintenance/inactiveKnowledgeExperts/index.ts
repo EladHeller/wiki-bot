@@ -16,6 +16,6 @@ const live = botLoggerDecorator(() => inactiveKnowledgeExperts(false), {
 });
 const preview = shabathProtectorDecorator(() => inactiveKnowledgeExperts(true));
 
-export function main() {
-  return process.env.INACTIVE_KNOWLEDGE_EXPERTS_WRITE_ENABLED === 'true' ? live() : preview();
+export function main(event?: { runId?: string }) {
+  return process.env.INACTIVE_KNOWLEDGE_EXPERTS_WRITE_ENABLED === 'true' ? live(event) : preview();
 }
