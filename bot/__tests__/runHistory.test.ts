@@ -195,7 +195,7 @@ describe('wiki bot run history', () => {
     });
 
     it('recognizes plain run IDs and strips them for summary matching', () => {
-      const stamped = addRunMarker('שינוי טקסט', runId);
+      const stamped = `${plainMarker} שינוי טקסט`;
 
       expect([
         stamped,
@@ -224,7 +224,7 @@ describe('wiki bot run history', () => {
       expect(dynamoSend).not.toHaveBeenCalled();
     });
 
-    it('indexes plain IDs and uses revision or log IDs from the write response', async () => {
+    it('indexes actions without adding a marker to request summaries or log reasons', async () => {
       delete process.env.RUN_HISTORY_TOOL_NAME;
       await withRun(runId, () => {
         const entries = [
@@ -242,7 +242,7 @@ describe('wiki bot run history', () => {
           const data = new URLSearchParams({ [field]: 'Change' });
           const tracked = trackWrite(apiUrl, `?action=${action}`, 'POST', data, wikiActor);
 
-          expect(tracked?.params.get(field)).toBe(`${plainMarker} Change`);
+          expect(tracked?.params).toBe(data);
           expect(data.get(field)).toBe('Change');
 
           tracked?.recordResult(response);
@@ -256,14 +256,14 @@ describe('wiki bot run history', () => {
       ]);
     });
 
-    it('writes a plain marker locally without a table or a wiki account lookup', async () => {
+    it('leaves the summary unchanged locally without a table or a wiki account lookup', async () => {
       delete process.env.RUN_HISTORY_TABLE;
       callWiki.mockResolvedValue({ data: { edit: { result: 'Success', newrevid: edit.id } } });
       const api = WikiApi(BaseWikiApi({ baseUrl: apiUrl, userName: 'Bot', password: 'not-a-real-password' }));
       await withRun(runId, () => api.edit('Page', 'Change', 'Content', 1));
 
       expect(callWiki).toHaveBeenCalledTimes(1);
-      expect(callWiki.mock.calls[0][0].data.get('summary')).toBe(`${plainMarker} Change`);
+      expect(callWiki.mock.calls[0][0].data.get('summary')).toBe('Change');
       expect(dynamoSend).not.toHaveBeenCalled();
     });
 
@@ -298,13 +298,13 @@ describe('wiki bot run history', () => {
       process.env.RUN_HISTORY_TOOL_NAME = 'bad/tool';
       await withRun(runId, () => {
         const data = new URLSearchParams();
-        const unsupported = trackWrite('http://example.com/w/api.php', '?action=edit', 'post', data, wikiActor);
+        const unsupported = ['http://he.wikipedia.org', 'https://example.com'].map((host) => (
+          trackWrite(`${host}/w/api.php`, '?action=edit', 'post', data, wikiActor)
+        ));
         const invalidTool = trackWrite(apiUrl, '?action=edit', 'post', data, wikiActor);
 
-        expect(unsupported?.params.get('summary')).toBe(plainMarker);
-        expect(invalidTool?.params.get('summary')).toBe(plainMarker);
-
-        unsupported?.recordResult({ edit: { newrevid: 81 } });
+        expect(unsupported).toStrictEqual([undefined, undefined]);
+        expect(invalidTool?.params.has('summary')).toBe(false);
       });
 
       expect(dynamoSend).not.toHaveBeenCalled();
@@ -324,7 +324,7 @@ describe('wiki bot run history', () => {
           },
         }));
       const lookup = {
-        wiki: site, kind: 'log' as const, runId, actor: 'Bot', started: minute, finished: minute, logType: 'move',
+        wiki: site, kind: 'log' as const, match: { runId }, actor: 'Bot', started: minute, finished: minute, logType: 'move',
       };
 
       await expect(findRunActions(lookup)).resolves.toStrictEqual([log]);
@@ -353,6 +353,71 @@ describe('wiki bot run history', () => {
       }, 10_000);
 
       expect(unpack(dynamoSend.mock.calls[0][0].input.Item)).toStrictEqual([cursor]);
+    });
+
+    it('finds the action by title and original reason when there is no public run marker', async () => {
+      process.env.RUN_HISTORY_TOOL_NAME = '';
+      fetchWiki.mockResolvedValueOnce(json({
+        query: {
+          logevents: [
+            {
+              logid: 1, title: 'Another page', timestamp: time, comment: 'Protect',
+            },
+            {
+              logid: 2, title: 'Test page', timestamp: time, comment: 'An unrelated reason',
+            },
+            {
+              logid: log.id, title: 'Test page', timestamp: time, comment: 'Protect',
+            },
+          ],
+        },
+      }));
+      await withRun(runId, () => {
+        const data = new URLSearchParams({ title: 'Test_page', reason: 'Protect' });
+        trackWrite(apiUrl, '?action=protect', 'post', data, wikiActor)?.recordResult({ protect: {} });
+      });
+
+      expect(unpack(dynamoSend.mock.calls[0][0].input.Item)).toStrictEqual([`${time}#${site}#log#13`]);
+    });
+
+    it('leaves ambiguous actions unindexed when multiple entries match the same title and reason', async () => {
+      process.env.RUN_HISTORY_TOOL_NAME = '';
+      fetchWiki.mockImplementation(async () => json({
+        query: {
+          logevents: [1, 2].map((logid) => ({
+            logid, title: 'Test page', timestamp: time, comment: '',
+          })),
+        },
+      }));
+      await withRun(runId, () => {
+        const data = new URLSearchParams();
+        const deletion = trackWrite(apiUrl, '?action=delete', 'post', data, wikiActor);
+        deletion?.recordResult({ delete: { title: 'Test page' } });
+        deletion?.recordResult({ delete: {} });
+      });
+
+      expect(fetchWiki).toHaveBeenCalledTimes(2);
+      expect(dynamoSend).not.toHaveBeenCalled();
+    });
+
+    it('keeps the confirmed move ID and looks up the accompanying talk-page move', async () => {
+      process.env.RUN_HISTORY_TOOL_NAME = '';
+      fetchWiki.mockResolvedValueOnce(json({
+        query: {
+          logevents: [{
+            logid: 14, title: 'Talk:Old', timestamp: time, comment: 'Move',
+          }],
+        },
+      }));
+      await withRun(runId, () => {
+        const data = new URLSearchParams({ reason: 'Move' });
+        trackWrite(apiUrl, '?action=move', 'post', data, wikiActor)
+          ?.recordResult({ move: { from: 'Old', talkfrom: 'Talk:Old', logid: log.id } });
+      });
+
+      expect(unpack(dynamoSend.mock.calls[0][0].input.Item)).toStrictEqual([
+        `${time}#${site}#log#14`, `${time}#${site}#log#13`,
+      ]);
     });
 
     it('waits for a pending history write before completing the run', async () => {
@@ -444,7 +509,7 @@ describe('wiki bot run history', () => {
         .mockResolvedValueOnce(json({
           query: {
             pages: [
-              { title: 'Visible', revisions: [{ revid: edit.id, comment: plainMarker }] },
+              { title: 'Visible', revisions: [{ revid: edit.id, comment: 'Ordinary edit summary' }] },
               { title: 'Empty page' },
             ],
           },
@@ -461,13 +526,16 @@ describe('wiki bot run history', () => {
               {
                 logid: 3, title: 'Other', type: 'other', comment: marker,
               },
-              { logid: 4, title: 'Other', comment: marker },
+              { logid: 4, title: 'Other', comment: '' },
               { logid: 5, title: 'Hidden comment' },
               { logid: 6, comment: marker },
+              {
+                logid: 7, title: 'Suppressed', comment: '', commenthidden: true,
+              },
             ],
           },
         }));
-      const result = await visibleActions([edit, ...logs], runId);
+      const result = await visibleActions([edit, ...logs]);
 
       expect(result.map(({ label }) => label)).toStrictEqual(['עריכה', 'העברה', 'הגנה', 'פעולת יומן', 'פעולת יומן']);
       expect(new URL(fetchWiki.mock.calls[1][0] as string).searchParams.get('lelimit')).toBe('max');
@@ -476,7 +544,7 @@ describe('wiki bot run history', () => {
         .mockResolvedValueOnce(json({ query: {} }))
         .mockResolvedValueOnce(json({}));
 
-      await expect(visibleActions([edit, log], runId)).resolves.toStrictEqual([]);
+      await expect(visibleActions([edit, log])).resolves.toStrictEqual([]);
     });
 
     it('renders escaped titles, edit and log permalinks, and pagination', async () => {

@@ -54,10 +54,10 @@ export async function withRun<T>(requestedId: unknown, callback: (runId: string)
   });
 }
 
-export function addRunMarker(summary: string, id: string, tool?: string): string {
-  if (tool && !toolNamePattern.test(tool)) throw new Error('Invalid RUN_HISTORY_TOOL_NAME');
+export function addRunMarker(summary: string, id: string, tool: string): string {
+  if (!toolNamePattern.test(tool)) throw new Error('Invalid RUN_HISTORY_TOOL_NAME');
   const label = `ריצה ${id}`;
-  const stamp = tool ? `[[:toolforge:${tool}/run/${id}|${label}]]` : `[${label}]`;
+  const stamp = `[[:toolforge:${tool}/run/${id}|${label}]]`;
   const section = /^\/\*.*?\*\/\s*/u.exec(summary)?.[0] ?? '';
   const prefix = [...section].length + stamp.length < 500 ? section : '';
   const available = 500 - [...prefix].length - stamp.length - 1;

@@ -62,7 +62,7 @@ export async function main(event: {
   try {
     if (!tableName) throw new Error('Missing RUN_HISTORY_TABLE');
     const { actions, next } = await loadActions(runId, cursor, tableName);
-    const visible = await visibleActions(actions, runId);
+    const visible = await visibleActions(actions);
     const content = visible.length
       ? `<ul>${visible.map(listItem).join('')}</ul>`
       : '<p>אין פעולות זמינות בעמוד הזה. פעולות עשויות להופיע בהמשך הריצה.</p>';
