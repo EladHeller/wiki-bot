@@ -1,6 +1,7 @@
 import {
   afterEach, beforeEach, describe, expect, it, jest,
 } from '@jest/globals';
+import getAcceptedPrivateBillCount from '../API/knessetLegislationApi';
 import migrateLegislationInitiativeIds from '../scripts/oneTime/legislationInitiativeIds';
 import { WikiDataClaim, WikiPage } from '../types';
 import { convertContentToWikiPage } from '../utilities';
@@ -9,9 +10,14 @@ import { IWikiDataAPI } from '../wiki/WikidataAPI';
 import WikiApiMock from '../../testConfig/mocks/wikiApi.mock';
 
 const title = 'ערך';
-const summary = 'עדכון מזהה חבר הכנסת בהערה המוסתרת של [[תבנית:יוזמות חקיקה]]';
-const note = (id: string) => `<!--\nלדף זה ניתן להוסיף את התבנית:\n{{יוזמות חקיקה|${id}|3||אישה}}\n-->`;
+const summary = 'עדכון מזהה חבר הכנסת ומספר הצעות החוק הפרטיות שהתקבלו ב[[תבנית:יוזמות חקיקה]]';
+const note = (id: string, count = 3) => `<!--\nלדף זה ניתן להוסיף את התבנית:\n{{יוזמות חקיקה|${id}|${count}||אישה}}\n-->`;
 const page = (text: string, name = title) => convertContentToWikiPage(text, 123, name);
+const countResponse = (count: unknown) => Response.json({
+  TotalResults: 27,
+  lgsBillResults: [{ ItemId: 147033 }],
+  sideItems: [{ ResultType: 3, Count: 22 }, { ResultType: 2, Count: count }],
+});
 
 function setup(...pages: WikiPage[]) {
   const api = WikiApiMock();
@@ -37,24 +43,37 @@ describe('legislation initiative IDs', () => {
   beforeEach(() => {
     jest.spyOn(console, 'log').mockImplementation(() => {});
     jest.spyOn(logger, 'logWarning').mockImplementation(() => {});
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async () => countResponse(3));
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
   });
 
-  it('updates only parameter one in the matching comments using the article template', async () => {
+  it('updates the ID and count in the matching comments and preserves the rest of the wikitext', async () => {
     const unchanged = ['{{יוזמות חקיקה|123|5}}', '<!-- {{קישורי ח"כ|999}} -->', '<nowiki>{{קישורי ח"כ|998}}</nowiki>'];
     const links = '{{ תבנית:קישורי_ח״כ |ערוץ=foo|1 = 692 }} {{קישורי ח"כ|692}}';
-    const inlineNote = (id: string) => `<!--לדף זה ניתן להוסיף את התבנית: {{יוזמות חקיקה| 1 = ${id} |2}} -->`;
-    const content = (id: string) => [...unchanged, links, note(id), inlineNote(id)].join('\n');
-    const { api, wikidata } = setup(page(content('2179')));
+    const inlineNote = (id: string, count: number) => (
+      `<!--לדף זה ניתן להוסיף את התבנית: {{יוזמות חקיקה| 1 = ${id} | 2 = ${count} }} -->`
+    );
+    const content = (id: string, count: number) => [...unchanged, links, note(id, count), inlineNote(id, count)].join('\n');
+    const { api, wikidata } = setup(page(content('2179', 1)));
+    jest.mocked(fetch).mockResolvedValueOnce(countResponse(5));
 
     await expect(migrateLegislationInitiativeIds(api, wikidata, true)).resolves.toBe(1);
     expect(api.search).toHaveBeenCalledWith('insource:"<!-- לדף זה ניתן להוסיף את התבנית: {{יוזמות חקיקה|"');
-    expect(api.edit).toHaveBeenCalledWith(title, summary, content('692'), 123);
+    expect(api.edit).toHaveBeenCalledWith(title, summary, content('692', 5), 123);
     expect(api.getWikiDataItem).not.toHaveBeenCalled();
     expect(wikidata.readEntity).not.toHaveBeenCalled();
+  });
+
+  it('updates the count for an ID that is already correct, including a verified count of zero', async () => {
+    const links = '\n{{קישורי ח"כ|692}}';
+    const { api, wikidata } = setup(page(note('692') + links));
+    jest.mocked(fetch).mockResolvedValueOnce(countResponse(0));
+
+    await expect(migrateLegislationInitiativeIds(api, wikidata, true)).resolves.toBe(1);
+    expect(api.edit).toHaveBeenCalledWith(title, summary, note('692', 0) + links, 123);
   });
 
   it('previews by default and visits each search batch', async () => {
@@ -62,8 +81,8 @@ describe('legislation initiative IDs', () => {
     const { api, wikidata } = setup(page(content, 'ערך א'), page(content, 'ערך ב'));
 
     await expect(migrateLegislationInitiativeIds(api, wikidata)).resolves.toBe(2);
-    expect(console.log).toHaveBeenCalledWith('Would update ערך א: 692');
-    expect(console.log).toHaveBeenCalledWith('Would update ערך ב: 692');
+    expect(console.log).toHaveBeenCalledWith('Would update ערך א: 692, 3 accepted private bills');
+    expect(console.log).toHaveBeenCalledWith('Would update ערך ב: 692, 3 accepted private bills');
     expect(api.edit).not.toHaveBeenCalled();
   });
 
@@ -96,7 +115,7 @@ describe('legislation initiative IDs', () => {
     expect(api.edit).toHaveBeenCalledWith(title, summary, note('692'), 123);
   });
 
-  it('skips unrelated comments, nowiki, live templates, corrected IDs and stale hits', async () => {
+  it('skips unrelated comments, nowiki, live templates and comments that already have the correct values', async () => {
     const content = [
       '<!-- {{יוזמות חקיקה|2179|5}} -->',
       `<nowiki>${note('2179')}</nowiki>`,
@@ -108,6 +127,7 @@ describe('legislation initiative IDs', () => {
     await expect(migrateLegislationInitiativeIds(api, wikidata, true)).resolves.toBe(0);
     expect(api.edit).not.toHaveBeenCalled();
     expect(api.getWikiDataItem).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it('skips pages missing content, a revision, or an unambiguous Knesset ID', async () => {
@@ -133,5 +153,38 @@ describe('legislation initiative IDs', () => {
     expect(api.edit).not.toHaveBeenCalled();
     expect(wikidata.readEntity).toHaveBeenCalledTimes(3);
     expect(logger.logWarning).toHaveBeenCalledTimes(7);
+  });
+
+  it('uses the accepted private bills bucket and requests one row', async () => {
+    jest.mocked(fetch).mockResolvedValueOnce(countResponse(5));
+
+    const count = await getAcceptedPrivateBillCount('692');
+    const [[url, request]] = jest.mocked(fetch).mock.calls;
+
+    expect(count).toBe(5);
+    expect(url).toBe('https://www.knesset.gov.il/WebSiteApi/knessetapi/BillsLegislation/GetLgsFullSearchBills');
+    expect(request).toMatchObject({ method: 'POST', headers: { 'Content-Type': 'application/json' } });
+    expect(JSON.parse(String(request?.body))).toMatchObject({
+      MkIDs: '692', LgsTypes: '54', ResultType: 2, PageNumber: 1, RowsPerPage: 1,
+    });
+  });
+
+  it('surfaces a failed Knesset search before editing the page', async () => {
+    const { api, wikidata } = setup(page(`${note('692')}\n{{קישורי ח"כ|692}}`));
+    jest.mocked(fetch).mockResolvedValueOnce(new Response('', { status: 503 }));
+
+    await expect(migrateLegislationInitiativeIds(api, wikidata, true)).rejects.toThrow('692 failed (HTTP 503)');
+    expect(api.edit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    null, {}, { sideItems: [{ ResultType: 3, Count: 22 }] },
+    { sideItems: [{ ResultType: 2, Count: '5' }] },
+    { sideItems: [{ ResultType: 2, Count: 1.5 }] },
+    { sideItems: [{ ResultType: 2, Count: -1 }] },
+  ])('rejects an invalid count response (%j)', async (response) => {
+    jest.mocked(fetch).mockResolvedValueOnce(Response.json(response));
+
+    await expect(getAcceptedPrivateBillCount('692')).rejects.toThrow('did not return a valid accepted bill count');
   });
 });

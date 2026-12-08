@@ -1,3 +1,4 @@
+import getAcceptedPrivateBillCount from '../../API/knessetLegislationApi';
 import { WikiPage } from '../../types';
 import { contentFromPage } from '../../utilities';
 import { logger } from '../../utilities/logger';
@@ -7,9 +8,9 @@ import { IWikiDataAPI } from '../../wiki/WikidataAPI';
 import { parseWikiStructures } from '../../wiki/WikiParser';
 
 const SEARCH = 'insource:"<!-- לדף זה ניתן להוסיף את התבנית: {{יוזמות חקיקה|"';
-const SUMMARY = 'עדכון מזהה חבר הכנסת בהערה המוסתרת של [[תבנית:יוזמות חקיקה]]';
+const SUMMARY = 'עדכון מזהה חבר הכנסת ומספר הצעות החוק הפרטיות שהתקבלו ב[[תבנית:יוזמות חקיקה]]';
 // eslint-disable-next-line max-len
-const COMMENT_ID = /^(<!--\s*לדף זה ניתן להוסיף את התבנית:\s*\{\{\s*יוזמות[ _]+חקיקה\s*\|\s*(?:1\s*=\s*)?)\d+(?=\s*(?:\||\}\}))/;
+const COMMENT_VALUES = /^(<!--\s*לדף זה ניתן להוסיף את התבנית:\s*\{\{\s*יוזמות[ _]+חקיקה\s*\|\s*(?:1\s*=\s*)?)\d+(\s*\|\s*(?:2\s*=\s*)?)\d+(?=\s*(?:\||\}\}))/;
 const KNESSET_LINKS = /^\{\{\s*((?:תבנית\s*:\s*)?קישורי[ _]+ח["״]כ)\s*(?=[|}])/;
 
 type Wikipedia = Pick<IWikiApi, 'search' | 'getWikiDataItem' | 'edit'>;
@@ -47,7 +48,7 @@ async function processPage(api: Wikipedia, wikidata: Wikidata, page: WikiPage, a
 
   const structures = parseWikiStructures(content, 0, page.title);
   const comments = structures.filter(({ type, start, end }) => type === 'comment'
-    && COMMENT_ID.test(content.slice(start, end)));
+    && COMMENT_VALUES.test(content.slice(start, end)));
   if (!comments.length) {
     return false;
   }
@@ -62,8 +63,12 @@ async function processPage(api: Wikipedia, wikidata: Wikidata, page: WikiPage, a
   }
 
   const [id] = ids;
+  const count = await getAcceptedPrivateBillCount(id);
   const newContent = comments.toReversed().reduce((text, { start, end }) => {
-    const comment = text.slice(start, end).replace(COMMENT_ID, (_, prefix: string) => prefix + id);
+    const comment = text.slice(start, end).replace(
+      COMMENT_VALUES,
+      (_, prefix: string, separator: string) => `${prefix}${id}${separator}${count}`,
+    );
     return text.slice(0, start) + comment + text.slice(end);
   }, content);
   if (newContent === content) {
@@ -73,7 +78,7 @@ async function processPage(api: Wikipedia, wikidata: Wikidata, page: WikiPage, a
   if (apply) {
     await api.edit(page.title, SUMMARY, newContent, revid);
   }
-  console.log(`${apply ? 'Updated' : 'Would update'} ${page.title}: ${id}`);
+  console.log(`${apply ? 'Updated' : 'Would update'} ${page.title}: ${id}, ${count} accepted private bills`);
   return true;
 }
 
