@@ -115,6 +115,9 @@ async function main() {
       ParameterKey: 'WikiBotName',
       ParameterValue: process.env.BOT_NAME,
     }, {
+      ParameterKey: 'WikiRunHistoryEnabled',
+      ParameterValue: process.env.WIKI_RUN_HISTORY_ENABLED === 'true' ? 'true' : 'false',
+    }, {
       ParameterKey: 'WikiRunToolName',
       ParameterValue: process.env.WIKI_RUN_HISTORY_TOOL_NAME ?? '',
     }, {
@@ -168,6 +171,9 @@ async function main() {
     }, {
       ParameterKey: 'WikiBotName',
       ParameterValue: process.env.BOT_NAME,
+    }, {
+      ParameterKey: 'WikiRunHistoryEnabled',
+      ParameterValue: process.env.WIKI_RUN_HISTORY_ENABLED === 'true' ? 'true' : 'false',
     }, {
       ParameterKey: 'WikiRunToolName',
       ParameterValue: process.env.WIKI_RUN_HISTORY_TOOL_NAME ?? '',

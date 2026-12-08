@@ -20,6 +20,12 @@ Parameters:
   WikiBotName:
     Description: The name of the wiki bot.
     Type: String
+  WikiRunHistoryEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues:
+      - 'false'
+      - 'true'
   WikiRunToolName:
     Type: String
     Default: ''
@@ -27,6 +33,9 @@ Parameters:
   WikiRunHistoryRegion:
     Type: String
     Default: us-east-1
+
+Conditions:
+  RunHistoryEnabled: !Equals [!Ref WikiRunHistoryEnabled, 'true']
 
 Globals:
   Function:
@@ -46,12 +55,16 @@ Globals:
         PASSWORD: !Ref WikiPassword
         BASE_URL: !Ref WikiBaseUrl
         BOT_NAME: !Ref WikiBotName
-        RUN_HISTORY_TOOL_NAME: !Ref WikiRunToolName
-        RUN_HISTORY_QUEUE_URL: !Sub https://sqs.${WikiRunHistoryRegion}.${AWS::URLSuffix}/${AWS::AccountId}/wiki-bot-run-history
+        RUN_HISTORY_TOOL_NAME: !If [RunHistoryEnabled, !Ref WikiRunToolName, '']
+        RUN_HISTORY_QUEUE_URL: !If
+          - RunHistoryEnabled
+          - !Sub https://sqs.${WikiRunHistoryRegion}.${AWS::URLSuffix}/${AWS::AccountId}/wiki-bot-run-history
+          - ''
         RUN_HISTORY_REGION: !Ref WikiRunHistoryRegion
 
 Resources:
   QueueRunHistoryPolicy:
+    Condition: RunHistoryEnabled
     Type: AWS::IAM::ManagedPolicy
     Properties:
       PolicyDocument:
@@ -67,7 +80,7 @@ Resources:
       FunctionName: Kineret-level-function
       Handler: dist/kineret/index.main
       Policies:
-        - !Ref QueueRunHistoryPolicy
+        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
       Timeout: 20
       MemorySize: 512
       Events:
@@ -92,7 +105,7 @@ Resources:
       FunctionName: wiki-bot-dlq-logger
       Handler: dist/dlq/index.main
       Policies:
-        - !Ref QueueRunHistoryPolicy
+        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
       Timeout: 60
       MemorySize: 512
       Events:

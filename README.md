@@ -116,7 +116,12 @@ IAM role with the deployment permissions and this trust policy:
 Set `AWS_ROLE_ARN` as a GitHub Actions variable on the `production` environment.
 ### Run history
 
-The production deployment outputs `RunHistoryUrl` from the primary `wiki-bot` stack. It serves
+Production writes use plain run IDs by default. To create the AWS run history infrastructure, set the
+GitHub Actions variable `WIKI_RUN_HISTORY_ENABLED` to `true` and deploy. Check the account's available
+Free Tier and pricing before enabling it. DynamoDB on-demand requests, SQS polling, and calls to the public
+viewer can incur charges. Disabling an existing deployment retains the DynamoDB table and its stored data.
+
+An enabled production deployment outputs `RunHistoryUrl` from the primary `wiki-bot` stack. It serves
 `/run/<runId>` directly from AWS. To make that URL reachable from MediaWiki edit summaries, create one Toolforge
 tool and run its [shared HTTP redirect container](https://wikitech.wikimedia.org/wiki/Tool:Containers#Redirect_container).
 Set `REDIRECT_HOST` to the hostname of `RunHistoryUrl` (or a public AWS domain in front of it).
