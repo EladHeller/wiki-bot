@@ -1,11 +1,15 @@
 import { randomBytes } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-const runIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$/;
-const toolNamePattern = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const runIdPart = '[a-zA-Z0-9][a-zA-Z0-9-]{0,63}';
+const toolNamePart = '[a-z0-9][a-z0-9-]{0,31}';
+const runIdPattern = new RegExp(`^${runIdPart}$`);
+const toolNamePattern = new RegExp(`^${toolNamePart}$`);
 const projects = 'wikipedia|wiktionary|wikisource|wikibooks|wikinews|wikivoyage|wikiquote|wikiversity|wikimedia';
 const wikiHostPattern = new RegExp(`^(?:[a-z0-9-]+\\.(?:${projects})|www\\.wikidata)\\.org$`);
-const linkPattern = /\[\[:toolforge:[a-z0-9][a-z0-9-]{0,31}\/run\/([a-zA-Z0-9][a-zA-Z0-9-]{0,63})\|ריצה \1\]\]/;
+const markerPattern = new RegExp(
+  `\\[\\[:toolforge:${toolNamePart}/run/(${runIdPart})\\|ריצה \\1\\]\\]|(?<!\\[)\\[ריצה (${runIdPart})\\](?!\\])`,
+);
 
 type WikiRun = {
   id: string;
@@ -38,9 +42,10 @@ export function withRun<T>(requestedId: unknown, callback: (runId: string) => T)
   return runs.run({ id, pendingWindows: new Map() }, callback, id);
 }
 
-export function addRunLink(summary: string, id: string, tool: string): string {
-  if (!toolNamePattern.test(tool)) throw new Error('Invalid RUN_HISTORY_TOOL_NAME');
-  const stamp = `[[:toolforge:${tool}/run/${id}|ריצה ${id}]]`;
+export function addRunMarker(summary: string, id: string, tool?: string): string {
+  if (tool && !toolNamePattern.test(tool)) throw new Error('Invalid RUN_HISTORY_TOOL_NAME');
+  const label = `ריצה ${id}`;
+  const stamp = tool ? `[[:toolforge:${tool}/run/${id}|${label}]]` : `[${label}]`;
   const section = /^\/\*.*?\*\/\s*/u.exec(summary)?.[0] ?? '';
   const prefix = [...section].length + stamp.length < 500 ? section : '';
   const available = 500 - [...prefix].length - stamp.length - 1;
@@ -49,9 +54,10 @@ export function addRunLink(summary: string, id: string, tool: string): string {
 }
 
 export function summaryRunId(summary: string | undefined): string | undefined {
-  return summary?.match(linkPattern)?.[1];
+  const marker = summary?.match(markerPattern);
+  return marker?.[1] ?? marker?.[2];
 }
 
-export function withoutRunLink(summary: string): string {
-  return summary.replace(new RegExp(`${linkPattern.source} ?`), '');
+export function withoutRunMarker(summary: string): string {
+  return summary.replace(new RegExp(`(?:${markerPattern.source}) ?`), '');
 }

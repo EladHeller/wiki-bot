@@ -121,13 +121,15 @@ The production deployment outputs `RunHistoryUrl` from the primary `wiki-bot` st
 tool and run its [shared HTTP redirect container](https://wikitech.wikimedia.org/wiki/Tool:Containers#Redirect_container).
 Set `REDIRECT_HOST` to the hostname of `RunHistoryUrl` (or a public AWS domain in front of it).
 The default redirect path preserves `/run/<runId>`. Once the redirect is ready, set the GitHub repository variable
-`WIKI_RUN_HISTORY_TOOL_NAME` to the Toolforge tool name and deploy. An empty value leaves the run links disabled.
+`WIKI_RUN_HISTORY_TOOL_NAME` to the Toolforge tool name and deploy. An empty value marks each write with a plain run ID. Both marker formats
+are indexed in AWS.
 
 Scheduled invocations get a random run ID. Set `runId` in a manual Lambda event to choose the ID, or run
 `npm run dev -- --run-id=example-run` locally. Supplied IDs may use ASCII letters, digits and hyphens. The same supplied ID intentionally groups activities together.
-For local writes, set `RUN_HISTORY_TOOL_NAME`, `RUN_HISTORY_QUEUE_URL` (the `wiki-bot-run-history` SQS queue URL),
-and `RUN_HISTORY_REGION` in `.env` and use AWS credentials allowed to send messages to that queue.
-When the tool name is set, a failed enqueue stops the affected write before it is sent to MediaWiki.
+Local writes use plain run IDs by default. To index local writes in AWS, set `RUN_HISTORY_QUEUE_URL`
+(the `wiki-bot-run-history` SQS queue URL) and `RUN_HISTORY_REGION` in `.env` and use AWS credentials
+allowed to send messages to that queue. Set `RUN_HISTORY_TOOL_NAME` to make those IDs clickable.
+When indexing is configured, a failed enqueue stops the affected write before it is sent to MediaWiki.
 
 The producer queues one lookup window per active minute, wiki and authenticated account before writing to the wiki.
 The collector retries failed lookups through SQS and indexes matching public revision and log IDs in DynamoDB.

@@ -1,5 +1,5 @@
 import { SendMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
-import { addRunLink, currentRun, isWikiHost } from './identity';
+import { addRunMarker, currentRun, isWikiHost } from './identity';
 
 const summaryFields = new Map([
   ['edit', 'summary'], ['rollback', 'summary'], ['discussiontoolsedit', 'summary'],
@@ -33,17 +33,20 @@ export default async function trackWrite(
 ) {
   const run = currentRun();
   const { RUN_HISTORY_TOOL_NAME: tool, RUN_HISTORY_QUEUE_URL: queueUrl } = process.env;
-  if (!run || !tool || method?.toUpperCase() !== 'POST' || !(data instanceof URLSearchParams)) return undefined;
+  if (!run || method?.toUpperCase() !== 'POST' || !(data instanceof URLSearchParams)) return undefined;
   const url = new URL(apiUrl + path);
   const action = data.get('action') ?? url.searchParams.get('action');
   const field = summaryFields.get(action ?? '');
   if (!field) return undefined;
-  if (!queueUrl) throw new Error('Missing RUN_HISTORY_QUEUE_URL');
+  const stamped = new URLSearchParams(data);
+  stamped.set(field, addRunMarker(stamped.get(field) ?? '', run.id, tool));
+  if (!queueUrl) {
+    if (tool) throw new Error('Missing RUN_HISTORY_QUEUE_URL');
+    return stamped;
+  }
   if (url.protocol !== 'https:' || !isWikiHost(url.hostname)) {
     throw new Error('Run history only supports HTTPS Wikimedia wikis');
   }
-  const stamped = new URLSearchParams(data);
-  stamped.set(field, addRunLink(stamped.get(field) ?? '', run.id, tool));
 
   const actor = await username();
   const minute = Math.floor(Date.now() / WINDOW_MS) * WINDOW_MS;

@@ -33,7 +33,7 @@ jest.unstable_mockModule('../wiki/wikiLogin', () => ({
 }));
 
 const {
-  addRunLink, currentRun, runIdFromEvent, summaryRunId, withRun, withoutRunLink,
+  addRunMarker, currentRun, runIdFromEvent, summaryRunId, withRun, withoutRunMarker,
 } = await import('../runHistory/identity');
 const { default: trackWrite } = await import('../runHistory/trackWrite');
 const {
@@ -51,6 +51,7 @@ const apiUrl = `https://${site}/w/api.php`;
 const time = '2026-12-08T09:10:00Z';
 const minute = Date.parse(time);
 const marker = `[[:toolforge:sapper-runs/run/${runId}|ריצה ${runId}]]`;
+const plainMarker = `[ריצה ${runId}]`;
 const wikiActor = jest.fn<() => Promise<string>>().mockResolvedValue('Sapper-bot');
 const windowMessage = {
   runId, wiki: site, actor: 'Sapper-bot', minute,
@@ -113,25 +114,25 @@ describe('wiki bot run history', () => {
 
     it('preserves section and summary text and recognizes only complete run markers', () => {
       const summary = '/* כותרת */  שינוי טקסט';
-      const stamped = addRunLink(summary, runId, 'sapper-runs');
+      const stamped = addRunMarker(summary, runId, 'sapper-runs');
 
       expect([
         stamped,
-        withoutRunLink(stamped),
-        withoutRunLink('old summary'),
+        withoutRunMarker(stamped),
+        withoutRunMarker('old summary'),
         summaryRunId(stamped),
         summaryRunId(undefined),
         summaryRunId(marker.replace('ריצה repair-123', 'ריצה other')),
-        addRunLink('', runId, 'sapper-runs'),
+        addRunMarker('', runId, 'sapper-runs'),
       ]).toStrictEqual([
         `/* כותרת */  ${marker} שינוי טקסט`, summary, 'old summary', runId, undefined, undefined, marker,
       ]);
-      expect(() => addRunLink('', runId, 'invalid/wiki')).toThrow('RUN_HISTORY_TOOL_NAME');
+      expect(() => addRunMarker('', runId, 'invalid/wiki')).toThrow('RUN_HISTORY_TOOL_NAME');
 
-      const clipped = addRunLink('★'.repeat(500), runId, 'sapper-runs');
+      const clipped = addRunMarker('★'.repeat(500), runId, 'sapper-runs');
 
       expect([...clipped]).toHaveLength(500);
-      expect(addRunLink(`/* ${'X'.repeat(500)} */ change`, runId, 'sapper-runs')).toBe(`${marker} change`);
+      expect(addRunMarker(`/* ${'X'.repeat(500)} */ change`, runId, 'sapper-runs')).toBe(`${marker} change`);
     });
 
     it('queues one durable lookup before sending concurrent edits and log actions', async () => {
@@ -184,7 +185,19 @@ describe('wiki bot run history', () => {
       expect(JSON.parse(sendWindow.mock.calls[0][0].input.MessageBody).actor).toBe('Actual wiki account');
     });
 
-    it('ignores reads, non-public mutations and unconfigured runs', async () => {
+    it('recognizes plain run IDs and strips them for summary matching', () => {
+      const stamped = addRunMarker('שינוי טקסט', runId);
+
+      expect([
+        stamped,
+        summaryRunId(stamped),
+        withoutRunMarker(stamped),
+        summaryRunId(`[${plainMarker}]`),
+        summaryRunId(`${plainMarker}]`),
+      ]).toStrictEqual([`${plainMarker} שינוי טקסט`, runId, 'שינוי טקסט', undefined, undefined]);
+    });
+
+    it('ignores reads and non-public mutations', async () => {
       const data = new URLSearchParams({ summary: 'edit text' });
 
       await expect(trackWrite(apiUrl, '?action=edit', 'post', data, wikiActor)).resolves.toBeUndefined();
@@ -197,12 +210,34 @@ describe('wiki bot run history', () => {
           trackWrite(apiUrl, '?action=purge', 'post', data, wikiActor),
           trackWrite(apiUrl, '', 'post', data, wikiActor),
         ])).resolves.toStrictEqual([undefined, undefined, undefined, undefined, undefined]);
-
-        delete process.env.RUN_HISTORY_TOOL_NAME;
-
-        await expect(trackWrite(apiUrl, '?action=edit', 'post', data, wikiActor)).resolves.toBeUndefined();
       });
 
+      expect(sendWindow).not.toHaveBeenCalled();
+    });
+
+    it('queues plain IDs for edits and log actions when the tool name is empty', async () => {
+      process.env.RUN_HISTORY_TOOL_NAME = '';
+      const [editParams, logParams] = await withRun(runId, () => Promise.all([
+        trackWrite(apiUrl, '?action=edit', 'post', new URLSearchParams({ summary: 'Change' }), wikiActor),
+        trackWrite(apiUrl, '?action=delete', 'post', new URLSearchParams({ reason: 'Delete' }), wikiActor),
+      ]));
+
+      expect([editParams?.get('summary'), logParams?.get('reason')])
+        .toStrictEqual([`${plainMarker} Change`, `${plainMarker} Delete`]);
+      expect(sendWindow).toHaveBeenCalledTimes(1);
+      expect(sendWindow.mock.calls[0][0].input.MessageBody).toBe(JSON.stringify(windowMessage));
+    });
+
+    it('writes a plain marker locally without a queue or a wiki account lookup', async () => {
+      delete process.env.RUN_HISTORY_TOOL_NAME;
+      delete process.env.RUN_HISTORY_QUEUE_URL;
+      callWiki.mockResolvedValue({ data: { edit: { result: 'Success' } } });
+      const api = WikiApi(BaseWikiApi({ baseUrl: apiUrl, userName: 'Bot', password: 'not-a-real-password' }));
+      await withRun(runId, () => api.edit('Page', 'Change', 'Content', 1));
+
+      expect(callWiki).toHaveBeenCalledTimes(1);
+      expect(callWiki.mock.calls[0][0].data.get('summary')).toBe(`${plainMarker} Change`);
+      expect(callWiki.mock.calls[0][0]).not.toHaveProperty('signal');
       expect(sendWindow).not.toHaveBeenCalled();
     });
 
@@ -261,7 +296,7 @@ describe('wiki bot run history', () => {
     it('collects both edits and logs from a queue message and stores only source IDs', async () => {
       fetchWiki
         .mockResolvedValueOnce(json({ query: { usercontribs: [{ revid: 81, timestamp: time, comment: marker }] } }))
-        .mockResolvedValueOnce(json({ query: { logevents: [{ logid: 13, timestamp: time, comment: marker }] } }));
+        .mockResolvedValueOnce(json({ query: { logevents: [{ logid: 13, timestamp: time, comment: plainMarker }] } }));
       await collect({ Records: [{ body: JSON.stringify(windowMessage) }] });
 
       expect(dynamoSend.mock.calls.map(([command]) => command.input.RequestItems.history)).toStrictEqual([
@@ -341,7 +376,7 @@ describe('wiki bot run history', () => {
         .mockResolvedValueOnce(json({
           query: {
             pages: [
-              { title: 'Visible', revisions: [{ revid: edit.id, comment: marker }] },
+              { title: 'Visible', revisions: [{ revid: edit.id, comment: plainMarker }] },
               { title: 'Empty page' },
             ],
           },

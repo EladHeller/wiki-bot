@@ -1,5 +1,5 @@
 import WikiApi from '../wiki/WikiApi';
-import { withoutRunLink } from '../runHistory/identity';
+import { withoutRunMarker } from '../runHistory/identity';
 import { asyncGeneratorMapWithSequence } from '../utilities';
 
 export default async function rollback(
@@ -17,7 +17,7 @@ export default async function rollback(
   const failedRollbacks: string[] = [];
   let successCount = 0;
   await asyncGeneratorMapWithSequence(1, contributionsGenereator, (contribution) => async () => {
-    if (withoutRunLink(contribution.comment ?? '') !== editForRollbackSummary) {
+    if (withoutRunMarker(contribution.comment ?? '') !== editForRollbackSummary) {
       return;
     }
     try {

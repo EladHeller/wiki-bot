@@ -80,7 +80,9 @@ export default function BaseWikiApi(apiConfig: Partial<WikiApiConfig>): IBaseWik
       };
       const tracked = await trackWrite(config.baseUrl, path, method, data, getUsername);
       if (data) queryDetails.data = tracked ?? data;
-      if (tracked) queryDetails.signal = AbortSignal.timeout(WIKI_WRITE_TIMEOUT_MS);
+      if (tracked && process.env.RUN_HISTORY_QUEUE_URL) {
+        queryDetails.signal = AbortSignal.timeout(WIKI_WRITE_TIMEOUT_MS);
+      }
 
       const result = await client(queryDetails);
 
