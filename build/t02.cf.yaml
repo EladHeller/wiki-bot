@@ -20,6 +20,13 @@ Parameters:
   WikiBotName:
     Description: The name of the wiki bot.
     Type: String
+  WikiRunToolName:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[a-z0-9][a-z0-9-]{0,31}$'
+  WikiRunHistoryRegion:
+    Type: String
+    Default: us-east-1
 
 Globals:
   Function:
@@ -39,13 +46,28 @@ Globals:
         PASSWORD: !Ref WikiPassword
         BASE_URL: !Ref WikiBaseUrl
         BOT_NAME: !Ref WikiBotName
+        RUN_HISTORY_TOOL_NAME: !Ref WikiRunToolName
+        RUN_HISTORY_TABLE: wiki-bot-run-history
+        RUN_HISTORY_REGION: !Ref WikiRunHistoryRegion
 
 Resources:
+  RecordRunHistoryPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Action: dynamodb:PutItem
+            Resource: !Sub arn:${AWS::Partition}:dynamodb:${WikiRunHistoryRegion}:${AWS::AccountId}:table/wiki-bot-run-history
+
   KineretLevelFunction:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: Kineret-level-function
       Handler: dist/kineret/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       Timeout: 20
       MemorySize: 512
       Events:
@@ -69,6 +91,8 @@ Resources:
     Properties:
       FunctionName: wiki-bot-dlq-logger
       Handler: dist/dlq/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       Timeout: 60
       MemorySize: 512
       Events:

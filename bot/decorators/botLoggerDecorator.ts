@@ -1,4 +1,5 @@
 import WikiApi, { IWikiApi } from '../wiki/WikiApi';
+import { runIdFromEvent, withRun } from '../runHistory/identity';
 import { getLocalTimeAndDate } from '../utilities';
 import shabathProtectorDecorator from './shabathProtector';
 import { BotLoggerContext, loggerAsyncLocalStorage } from '../utilities/logger';
@@ -110,7 +111,8 @@ export default function botLoggerDecorator<T>(
       await api.login();
 
       try {
-        const result = await cb(...args);
+        const remainingMs = args[1]?.getRemainingTimeInMillis?.();
+        const result = await withRun(runIdFromEvent(args[0]), () => cb(...args), remainingMs);
         try {
           await writeLogsToWiki(api, context);
         } catch (logError) {

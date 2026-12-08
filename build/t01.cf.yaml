@@ -39,6 +39,10 @@ Parameters:
     Type: String
   VectorStoreID:
     Type: String
+  WikiRunToolName:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[a-z0-9][a-z0-9-]{0,31}$'
 
 Globals:
   Function:
@@ -58,6 +62,9 @@ Globals:
         PASSWORD: !Ref WikiPassword
         BASE_URL: !Ref WikiBaseUrl
         BOT_NAME: !Ref WikiBotName
+        RUN_HISTORY_TOOL_NAME: !Ref WikiRunToolName
+        RUN_HISTORY_TABLE: !Ref RunHistoryTable
+        RUN_HISTORY_REGION: !Ref AWS::Region
 
 Resources:
   MarketValueFunction:
@@ -65,6 +72,8 @@ Resources:
     Properties:
       FunctionName: Market-value-function
       Handler: dist/marketValue/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       MemorySize: 2048
       Events:
         Schedule:
@@ -78,6 +87,8 @@ Resources:
     Properties:
       FunctionName: US-stocks-function
       Handler: dist/usMarketValue/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       Timeout: 900
       MemorySize: 2048
       Events:
@@ -92,6 +103,8 @@ Resources:
     Properties:
       FunctionName: purge-birthday-function
       Handler: dist/purge.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       MemorySize: 512
       Events:
         Schedule:
@@ -105,6 +118,8 @@ Resources:
     Properties:
       FunctionName: protect-templates-function
       Handler: dist/admin/protect.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       Environment:
         Variables:
           USER_NAME: !Ref WikiProtectUserName
@@ -121,6 +136,8 @@ Resources:
     Properties:
       FunctionName: delete-redirects-function
       Handler: dist/admin/deleteRedirects.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       Environment:
         Variables:
           USER_NAME: !Ref WikiDeleteUserName
@@ -137,6 +154,8 @@ Resources:
     Properties:
       FunctionName: copyright-violation-function
       Handler: dist/maintenance/copyrightViolation.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       Events:
         Schedule:
           Type: Schedule
@@ -149,6 +168,8 @@ Resources:
     Properties:
       FunctionName: copyright-violation-edit-function
       Handler: dist/maintenance/copyrightViolationEdit.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       Events:
         Schedule:
           Type: Schedule
@@ -161,6 +182,8 @@ Resources:
     Properties:
       FunctionName: archive-logs-function
       Handler: dist/maintenance/archiveBot/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       Events:
         Schedule:
           Type: Schedule
@@ -173,6 +196,8 @@ Resources:
     Properties:
       FunctionName: archive-closed-discussions-function
       Handler: dist/maintenance/closedDiscussionsArchiveBot/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       Events:
         Schedule:
           Type: Schedule
@@ -185,6 +210,8 @@ Resources:
     Properties:
       FunctionName: archive-user-talk-function
       Handler: dist/maintenance/userTalkArchiveBot/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       Events:
         Schedule:
           Type: Schedule
@@ -197,6 +224,8 @@ Resources:
     Properties:
       FunctionName: archive-bot-users-function
       Handler: dist/maintenance/archiveBotUsers/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       Events:
         Schedule:
           Type: Schedule
@@ -209,12 +238,16 @@ Resources:
     Properties:
       FunctionName: run-scripts-function
       Handler: dist/experiments/lambda.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
 
   IndexesBotFunction:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: indexes-function
       Handler: dist/indexesBot/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       Events:
         Schedule:
           Type: Schedule
@@ -227,6 +260,8 @@ Resources:
     Properties:
       FunctionName: record-charts-function
       Handler: dist/recordCharts/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       Timeout: 120
       Events:
         Schedule:
@@ -247,6 +282,7 @@ Resources:
             Action: sts:AssumeRole
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - !Ref RecordRunHistoryPolicy
       Policies:
         - PolicyName: iron-swords-dlq-send
           PolicyDocument:
@@ -275,6 +311,9 @@ Resources:
           PASSWORD: !Ref WikiPassword
           BASE_URL: !Ref WikiBaseUrl
           BOT_NAME: !Ref WikiBotName
+          RUN_HISTORY_TOOL_NAME: !Ref WikiRunToolName
+          RUN_HISTORY_TABLE: !Ref RunHistoryTable
+          RUN_HISTORY_REGION: !Ref AWS::Region
       EphemeralStorage:
         Size: 2048
 
@@ -292,6 +331,8 @@ Resources:
     Properties:
       FunctionName: wiki-bot-dlq-logger
       Handler: dist/dlq/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       Timeout: 60
       MemorySize: 512
       Events:
@@ -330,6 +371,7 @@ Resources:
             Action: sts:AssumeRole
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - !Ref RecordRunHistoryPolicy
       Policies:
         - PolicyName: tag-bot-playwright-queue-access
           PolicyDocument:
@@ -361,6 +403,9 @@ Resources:
           PASSWORD: !Ref WikiPassword
           BASE_URL: !Ref WikiBaseUrl
           BOT_NAME: !Ref WikiBotName
+          RUN_HISTORY_TOOL_NAME: !Ref WikiRunToolName
+          RUN_HISTORY_TABLE: !Ref RunHistoryTable
+          RUN_HISTORY_REGION: !Ref AWS::Region
       ImageConfig:
         Command:
           - dist/tag-bot/playwrightCheck/index.main
@@ -390,6 +435,7 @@ Resources:
       FunctionName: tag-bot-function
       Handler: dist/tag-bot/index.main
       Policies:
+        - !Ref RecordRunHistoryPolicy
         - Statement:
             - Effect: Allow
               Action:
@@ -428,6 +474,8 @@ Resources:
     Properties:
       FunctionName: drafts-on-wrong-categories-function
       Handler: dist/maintenance/removeDraftsFromCategories/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       MemorySize: 2048
       EphemeralStorage:
         Size: 2048
@@ -443,6 +491,8 @@ Resources:
     Properties:
       FunctionName: sport-personality-templates-years-format-function
       Handler: dist/sportPersonalityTemplatesYearsFormat/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       MemorySize: 2048
       EphemeralStorage:
         Size: 2048
@@ -457,6 +507,8 @@ Resources:
     Properties:
       FunctionName: information-template-cleanup-function
       Handler: dist/informationTemplateCleanup/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       MemorySize: 2048
       EphemeralStorage:
         Size: 2048
@@ -472,6 +524,8 @@ Resources:
     Properties:
       FunctionName: exchange-rates-function
       Handler: dist/exchangeRates/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       Timeout: 30
       MemorySize: 512
       Events:
@@ -486,6 +540,8 @@ Resources:
     Properties:
       FunctionName: ai-generated-images-function
       Handler: dist/maintenance/aiGeneratedImages/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       MemorySize: 2048
       Events:
         Schedule:
@@ -499,6 +555,8 @@ Resources:
     Properties:
       FunctionName: interwiki-links-function
       Handler: dist/interwikiLinks/entry.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       MemorySize: 2048
       Events:
         Schedule:
@@ -512,6 +570,8 @@ Resources:
     Properties:
       FunctionName: new-categories-function
       Handler: dist/maintenance/newCategories/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       MemorySize: 256
       Events:
         Schedule:
@@ -525,6 +585,8 @@ Resources:
     Properties:
       FunctionName: inactive-knowledge-experts-function
       Handler: dist/maintenance/inactiveKnowledgeExperts/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       ReservedConcurrentExecutions: 1
       Timeout: 900
       MemorySize: 512
@@ -544,6 +606,8 @@ Resources:
     Properties:
       FunctionName: usurped-domains-function
       Handler: dist/maintenance/usurpedDomains/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
       ReservedConcurrentExecutions: 1
       Events:
         Schedule:
@@ -552,3 +616,98 @@ Resources:
             Schedule: cron(0 8 15 * ? *)
             Name: usurped-domains-scheduler
             Enabled: false
+
+  RunHistoryTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: wiki-bot-run-history
+      BillingMode: PROVISIONED
+      TableClass: STANDARD
+      ProvisionedThroughput:
+        ReadCapacityUnits: 8
+        WriteCapacityUnits: 20
+      AttributeDefinitions:
+        - AttributeName: runId
+          AttributeType: S
+        - AttributeName: action
+          AttributeType: S
+      KeySchema:
+        - AttributeName: runId
+          KeyType: HASH
+        - AttributeName: action
+          KeyType: RANGE
+
+  RecordRunHistoryPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Action: dynamodb:PutItem
+            Resource: !GetAtt RunHistoryTable.Arn
+
+  RunHistoryViewerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: read-run-history
+          PolicyDocument:
+            Version: 2012-10-17
+            Statement:
+              - Effect: Allow
+                Action: dynamodb:Query
+                Resource: !GetAtt RunHistoryTable.Arn
+
+  RunHistoryViewer:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: nodejs26.x
+      Handler: dist/runHistory/view.main
+      Timeout: 20
+      MemorySize: 256
+      Code:
+        S3Bucket: !Ref BucketCodeName
+        S3Key: dist.zip
+        S3ObjectVersion: !Ref DistCodeVersionId
+      Role: !GetAtt RunHistoryViewerRole.Arn
+      Environment:
+        Variables:
+          RUN_HISTORY_TABLE: !Ref RunHistoryTable
+
+  RunHistoryViewerUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      AuthType: NONE
+      TargetFunctionArn: !GetAtt RunHistoryViewer.Arn
+
+  RunHistoryViewerUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunctionUrl
+      FunctionName: !Ref RunHistoryViewer
+      FunctionUrlAuthType: NONE
+      Principal: '*'
+
+  RunHistoryViewerInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref RunHistoryViewer
+      InvokedViaFunctionUrl: true
+      Principal: '*'
+
+Outputs:
+  RunHistoryUrl:
+    Value: !GetAtt RunHistoryViewerUrl.FunctionUrl

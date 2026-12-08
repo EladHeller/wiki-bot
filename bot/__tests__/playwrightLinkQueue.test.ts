@@ -1,6 +1,7 @@
 import {
   beforeEach, describe, expect, it, jest,
 } from '@jest/globals';
+import { withRun } from '../runHistory/identity';
 
 const sendMock: any = jest.fn();
 const sqsClientMock: any = jest.fn(() => ({
@@ -44,6 +45,19 @@ describe('queuePlaywrightLinkCheck', () => {
         commentId: '1',
         links: [{ link: 'https://example.com', text: 'Example' }],
       }),
+    }));
+  });
+
+  it('passes the originating run ID to the worker', async () => {
+    sendMock.mockResolvedValueOnce({});
+    const message = {
+      title: 'Page', commentSummary: 'Summary', commentId: '1', links: [],
+    };
+
+    await withRun('tag-run', () => queuePlaywrightLinkCheck(message));
+
+    expect(sendMessageCommandMock).toHaveBeenCalledWith(expect.objectContaining({
+      MessageBody: JSON.stringify({ ...message, runId: 'tag-run' }),
     }));
   });
 

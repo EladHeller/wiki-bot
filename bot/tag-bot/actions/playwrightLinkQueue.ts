@@ -1,5 +1,6 @@
 import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs';
 import { logger } from '../../utilities/logger';
+import { currentRun } from '../../runHistory/identity';
 
 export type PlaywrightLinkCheckRequestLink = {
   link: string;
@@ -22,9 +23,10 @@ export async function queuePlaywrightLinkCheck(message: PlaywrightLinkCheckQueue
   }
 
   try {
+    const runId = currentRun()?.id;
     await sqsClient.send(new SendMessageCommand({
       QueueUrl: queueUrl,
-      MessageBody: JSON.stringify(message),
+      MessageBody: JSON.stringify({ ...message, runId }),
     }));
   } catch (error) {
     logger.logError(error);

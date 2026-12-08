@@ -1,3 +1,4 @@
+import { withoutRunMarker } from '../../runHistory/identity';
 import { WikiPage } from '../../types';
 import { logger } from '../../utilities/logger';
 import { IWikiApi } from '../../wiki/WikiApi';
@@ -136,7 +137,7 @@ async function accountEdited(
   for await (const revisions of api.getArticleRevisions(title, 25, 'ids|user|comment', { user: wikiUsername, since })) {
     for (const { revid, user, comment } of revisions) {
       if ((revid as number) <= baseRev) return false;
-      if (user === wikiUsername && comment === summary) return true;
+      if (user === wikiUsername && comment !== undefined && withoutRunMarker(comment) === summary) return true;
     }
   }
   return false;

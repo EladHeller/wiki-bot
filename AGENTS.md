@@ -10,6 +10,10 @@ Hebrew Wikipedia/Wikidata bot on AWS Lambda (`nodejs24.x`). Read `package.json`,
 - Production: `console` for informational messages only; errors and warnings via `logger`
 - All new logic needs unit tests; aim for 100% coverage and never reduce coverage on existing tests
 
+## AWS costs
+
+- Verify pricing, idle and peak usage, and the account's remaining Free Tier before introducing AWS resources. State the expected cost and what may incur charges.
+
 ## When to load skills
 
 - `wiki-bot-dependencies`: changing `package.json` or production dependencies
