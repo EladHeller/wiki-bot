@@ -1,5 +1,5 @@
 import { addRunMarker, currentRun, isWikiHost } from './identity';
-import { registerWindow } from './windows';
+import { findRunActions } from './wiki';
 
 const summaryFields = new Map([
   ['edit', 'summary'], ['rollback', 'summary'], ['discussiontoolsedit', 'summary'],
@@ -7,46 +7,60 @@ const summaryFields = new Map([
   ['move', 'reason'], ['protect', 'reason'], ['delete', 'reason'],
 ]);
 
-const WINDOW_MS = 60_000;
-export const WIKI_WRITE_TIMEOUT_MS = 30_000;
-export default async function trackWrite(
+type WriteResult = {
+  edit?: { newrevid?: number; newtimestamp?: string; nochange?: unknown };
+  rollback?: { revid?: number };
+  discussiontoolsedit?: { newrevid?: number; nochange?: unknown; result?: string };
+  pageinfo?: { lastrevid?: number };
+  delete?: { logid?: number };
+  move?: { logid?: number; talkfrom?: string };
+  protect?: { logid?: number };
+};
+
+export default function trackWrite(
   apiUrl: string,
   path: string,
   method: string | undefined,
   data: unknown,
-  username: () => Promise<string>,
-  register = registerWindow,
+  username: (signal?: AbortSignal) => Promise<string>,
 ) {
   const run = currentRun();
-  const { RUN_HISTORY_TOOL_NAME: tool, RUN_HISTORY_TABLE: table } = process.env;
   if (!run || method?.toUpperCase() !== 'POST' || !(data instanceof URLSearchParams)) return undefined;
-  const url = new URL(apiUrl + path);
-  const action = data.get('action') ?? url.searchParams.get('action');
-  const field = summaryFields.get(action ?? '');
-  if (!field) return undefined;
-  const stamped = new URLSearchParams(data);
-  stamped.set(field, addRunMarker(stamped.get(field) ?? '', run.id, tool));
-  if (!table) {
-    if (tool) throw new Error('Missing RUN_HISTORY_TABLE');
-    return stamped;
-  }
-  if (url.protocol !== 'https:' || !isWikiHost(url.hostname)) {
-    throw new Error('Run history only supports HTTPS Wikimedia wikis');
+  const { hostname: wiki, protocol, searchParams } = new URL(apiUrl + path);
+  const action = data.get('action') ?? searchParams.get('action');
+  const field = action && summaryFields.get(action);
+  if (!action || !field) return undefined;
+
+  const { id: runId, signal } = run;
+  const writer = protocol === 'https:' && isWikiHost(wiki) ? run.writer : undefined;
+  const configuredTool = process.env.RUN_HISTORY_TOOL_NAME;
+  const tool = writer && /^[a-z0-9][a-z0-9-]{0,31}$/.test(configuredTool ?? '') ? configuredTool : undefined;
+  const params = new URLSearchParams(data);
+  params.set(field, addRunMarker(params.get(field) ?? '', runId, tool));
+  const started = Date.now();
+
+  function recordResult(result: WriteResult) {
+    const discussion = result.discussiontoolsedit;
+    if (!writer || result.edit?.nochange !== undefined
+      || discussion?.nochange !== undefined || discussion?.result === 'Failure') return;
+    const finished = Date.now();
+    const kind = field === 'reason' ? 'log' : 'edit';
+    const logType = action === 'move' || action === 'protect' || action === 'delete' ? action : undefined;
+    const id = logType ? result[logType]?.logid : (
+      result.edit?.newrevid ?? result.rollback?.revid ?? discussion?.newrevid
+      ?? result.pageinfo?.lastrevid
+    );
+    if (id && !result.move?.talkfrom) {
+      const timestamp = result.edit?.newtimestamp ?? new Date(finished).toISOString().replace(/\.\d+Z$/, 'Z');
+      writer.add({
+        wiki, kind, id, timestamp,
+      });
+    } else if (logType ? result[logType] : discussion) {
+      writer.add(async () => findRunActions({
+        wiki, kind, runId, actor: await username(signal), started, finished, logType, signal,
+      }));
+    }
   }
 
-  const actor = await username();
-  const minute = Math.floor(Date.now() / WINDOW_MS) * WINDOW_MS;
-  const key = JSON.stringify([url.hostname, actor, minute]);
-  let pending = run.pendingWindows.get(key);
-  if (!pending) {
-    pending = register(table, {
-      runId: run.id, wiki: url.hostname, actor, minute,
-    }).catch((error) => {
-      run.pendingWindows.delete(key);
-      throw error;
-    });
-    run.pendingWindows.set(key, pending);
-  }
-  await pending;
-  return stamped;
+  return { params, recordResult };
 }

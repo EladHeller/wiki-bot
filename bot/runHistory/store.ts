@@ -1,10 +1,12 @@
-import { BatchWriteItemCommand, DynamoDBClient, QueryCommand } from '@aws-sdk/client-dynamodb';
-import { setTimeout } from 'node:timers/promises';
+import { randomUUID } from 'node:crypto';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
+import { DynamoDBClient, PutItemCommand, QueryCommand } from '@aws-sdk/client-dynamodb';
 import type { ActionReference } from './wiki';
 
-export const dynamo = new DynamoDBClient({ region: process.env.RUN_HISTORY_REGION });
+const dynamo = new DynamoDBClient({ region: process.env.RUN_HISTORY_REGION });
+export const historyBatchSize = 25;
 const pageSize = 50;
-const keyPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z#[a-z0-9.-]+#(?:edit|log)#\d+$/;
+const keyPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z#(?:[a-z0-9.-]+#(?:edit|log)#\d+|batch#[a-f0-9-]{36})$/;
 
 export function isActionCursor(value: string): boolean {
   return value.length <= 150 && keyPattern.test(value);
@@ -17,20 +19,22 @@ function actionFromKey(key: string): ActionReference {
   };
 }
 
-export async function storeActions(runId: string, actions: ActionReference[], tableName: string) {
+export async function storeActions(runId: string, actions: ActionReference[], tableName: string, signal?: AbortSignal) {
   const keys = [...new Set(actions.map(({
     timestamp, wiki, kind, id,
   }) => `${timestamp}#${wiki}#${kind}#${id}`))];
-  for (let start = 0; start < keys.length; start += 25) {
-    let items = keys.slice(start, start + 25).map((key) => ({
-      PutRequest: { Item: { runId: { S: runId }, action: { S: key } } },
-    }));
-    for (let attempt = 0; items.length > 0; attempt += 1) {
-      if (attempt === 7) throw new Error('DynamoDB did not store all run actions');
-      const result = await dynamo.send(new BatchWriteItemCommand({ RequestItems: { [tableName]: items } }));
-      items = (result.UnprocessedItems?.[tableName] ?? []) as typeof items;
-      if (items.length) await setTimeout(25 * (2 ** attempt));
-    }
+  for (let start = 0; start < keys.length; start += historyBatchSize) {
+    const batch = keys.slice(start, start + historyBatchSize).sort().reverse();
+    const timestamp = batch[0].split('#')[0];
+    const timeout = AbortSignal.timeout(5_000);
+    await dynamo.send(new PutItemCommand({
+      TableName: tableName,
+      Item: {
+        runId: { S: runId },
+        action: { S: `${timestamp}#batch#${randomUUID()}` },
+        actions: { B: deflateRawSync(batch.join('\n')) },
+      },
+    }), { abortSignal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   }
 }
 
@@ -44,8 +48,14 @@ export async function loadActions(runId: string, cursor: string | undefined, tab
     ScanIndexForward: false,
     Limit: pageSize,
   }));
-  return {
-    actions: (result.Items ?? []).map((item) => actionFromKey(String(item.action.S))),
-    next: result.LastEvaluatedKey?.action.S,
-  };
+  const actions: ActionReference[] = [];
+  let lastKey: string | undefined;
+  for (const item of result.Items ?? []) {
+    const actionKey = String(item.action.S);
+    const keys = item.actions?.B ? inflateRawSync(item.actions.B).toString().split('\n') : [actionKey];
+    if (actions.length + keys.length > pageSize) return { actions, next: lastKey };
+    actions.push(...keys.map(actionFromKey));
+    lastKey = actionKey;
+  }
+  return { actions, next: result.LastEvaluatedKey?.action.S };
 }

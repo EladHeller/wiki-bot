@@ -65,6 +65,10 @@ async function reportDomains(dryRun: boolean) {
   };
 }
 
-export async function main({ dryRun = false, runId }: { dryRun?: boolean; runId?: string } = {}) {
-  return withRun(runId, () => reportDomains(dryRun));
+export async function main(
+  event?: { dryRun?: boolean; runId?: string },
+  context?: { getRemainingTimeInMillis(): number },
+) {
+  const { dryRun = false, runId } = event ?? {};
+  return withRun(runId, () => reportDomains(dryRun), context?.getRemainingTimeInMillis());
 }

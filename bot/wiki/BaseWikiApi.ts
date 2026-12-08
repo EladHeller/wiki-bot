@@ -5,7 +5,7 @@ import { getUserAgent, objectToQueryString } from '../utilities';
 import { baseLogin, getToken as getWikiToken } from './wikiLogin';
 import { IBaseWikiApi, WikiApiConfig } from '../types';
 import { logger } from '../utilities/logger';
-import trackWrite, { WIKI_WRITE_TIMEOUT_MS } from '../runHistory/trackWrite';
+import trackWrite from '../runHistory/trackWrite';
 
 const wikiBaseUrl = process.env.BASE_URL;
 
@@ -36,7 +36,7 @@ export default function BaseWikiApi(apiConfig: Partial<WikiApiConfig>): IBaseWik
 
   const actualConfig = { ...defaultConfig, ...apiConfig };
   let token: string;
-  let authenticatedUsername: string;
+  let authenticatedUsername: Promise<string> | undefined;
   if (!validateConfig(actualConfig) || !botName || !wikiBaseUrl) {
     throw new Error('Missing username or password');
   }
@@ -60,13 +60,24 @@ export default function BaseWikiApi(apiConfig: Partial<WikiApiConfig>): IBaseWik
     return getWikiToken(client, config.baseUrl, tokenType);
   }
 
-  async function getUsername() {
-    if (authenticatedUsername) return authenticatedUsername;
-    const { data } = await client({ url: `${config.baseUrl}?action=query&meta=userinfo&assert=user&format=json` });
+  async function fetchUsername(signal?: AbortSignal) {
+    const timeout = AbortSignal.timeout(5_000);
+    const { data } = await client({
+      url: `${config.baseUrl}?action=query&meta=userinfo&assert=user&format=json`,
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
     const name: unknown = data.query?.userinfo?.name;
     if (typeof name !== 'string' || !name) throw new Error('MediaWiki did not return the authenticated username');
-    authenticatedUsername = name;
     return name;
+  }
+
+  function getUsername(signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    authenticatedUsername ??= fetchUsername(signal).catch((error) => {
+      authenticatedUsername = undefined;
+      throw error;
+    });
+    return authenticatedUsername;
   }
 
   async function request(path: string, method?: string, data?: Record<string, any>, retryCount = 0): Promise<any> {
@@ -78,18 +89,17 @@ export default function BaseWikiApi(apiConfig: Partial<WikiApiConfig>): IBaseWik
         url: config.baseUrl + path,
         method: method ?? 'GET',
       };
-      const tracked = await trackWrite(config.baseUrl, path, method, data, getUsername);
-      if (data) queryDetails.data = tracked ?? data;
-      if (tracked && process.env.RUN_HISTORY_TABLE) {
-        queryDetails.signal = AbortSignal.timeout(WIKI_WRITE_TIMEOUT_MS);
-      }
+      const tracked = trackWrite(config.baseUrl, path, method, data, getUsername);
+      if (data) queryDetails.data = tracked?.params ?? data;
 
       const result = await client(queryDetails);
 
       if (result.data.error) {
         logger.logError(JSON.stringify(result.data.error, null, 2));
         throw new Error(`Failed to ${method?.toUpperCase() === 'GET' ? 'get data' : 'perform action'}`);
-      } else if (result.data.warnings) {
+      }
+      tracked?.recordResult(result.data);
+      if (result.data.warnings) {
         logger.logWarning(result.data.warnings);
       }
       return result.data;

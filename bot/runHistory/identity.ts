@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import createRunWriter from './writer';
 
 const runIdPart = '[a-zA-Z0-9][a-zA-Z0-9-]{0,63}';
 const toolNamePart = '[a-z0-9][a-z0-9-]{0,31}';
@@ -13,7 +14,8 @@ const markerPattern = new RegExp(
 
 type WikiRun = {
   id: string;
-  pendingWindows: Map<string, Promise<void>>;
+  signal?: AbortSignal;
+  writer?: ReturnType<typeof createRunWriter>;
 };
 
 const runs = new AsyncLocalStorage<WikiRun>();
@@ -34,12 +36,22 @@ export function currentRun() {
   return runs.getStore();
 }
 
-export function withRun<T>(requestedId: unknown, callback: (runId: string) => T): T {
+export async function withRun<T>(requestedId: unknown, callback: (runId: string) => T, remainingMs?: number) {
   const existing = currentRun();
   if (requestedId === undefined && existing) return callback(existing.id);
   const id = requestedId === undefined ? randomBytes(12).toString('hex') : requestedId;
   if (!isRunId(id)) throw new Error('runId must be 1–64 ASCII letters, digits or hyphens and start with a letter or digit');
-  return runs.run({ id, pendingWindows: new Map() }, callback, id);
+  const table = process.env.RUN_HISTORY_TABLE;
+  const signal = existing?.signal ?? (table && remainingMs !== undefined
+    ? AbortSignal.timeout(Math.max(0, remainingMs - 1_000)) : undefined);
+  const writer = table ? createRunWriter(id, table, signal) : undefined;
+  return runs.run({ id, signal, writer }, async () => {
+    try {
+      return await callback(id);
+    } finally {
+      await writer?.flush();
+    }
+  });
 }
 
 export function addRunMarker(summary: string, id: string, tool?: string): string {

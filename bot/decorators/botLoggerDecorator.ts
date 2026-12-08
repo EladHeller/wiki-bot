@@ -111,7 +111,8 @@ export default function botLoggerDecorator<T>(
       await api.login();
 
       try {
-        const result = await withRun(runIdFromEvent(args[0]), () => cb(...args));
+        const remainingMs = args[1]?.getRemainingTimeInMillis?.();
+        const result = await withRun(runIdFromEvent(args[0]), () => cb(...args), remainingMs);
         try {
           await writeLogsToWiki(api, context);
         } catch (logError) {

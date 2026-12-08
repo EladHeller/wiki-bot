@@ -127,14 +127,14 @@ are indexed in AWS.
 Scheduled invocations get a random run ID. Set `runId` in a manual Lambda event to choose the ID, or run
 `npm run dev -- --run-id=example-run` locally. Supplied IDs may use ASCII letters, digits and hyphens. The same supplied ID intentionally groups activities together.
 Local writes use plain run IDs by default. To index them, set `RUN_HISTORY_TABLE=wiki-bot-run-history` and
-`RUN_HISTORY_REGION` in `.env` and use AWS credentials allowed to put window items in that table. Set
+`RUN_HISTORY_REGION` in `.env` and use AWS credentials allowed to put items in that table. Set
 `RUN_HISTORY_TOOL_NAME` to make those IDs clickable.
 
 The deployment creates a DynamoDB Standard table with fixed provisioned capacity of 8 RCUs and 20 WCUs.
-Each writer records one pending lookup per active minute, wiki and account before sending the first write.
-The collector checks the table every two minutes and saves its position between wiki API pages. It resumes
-unfinished windows on the next invocation. Large runs may take longer to appear when they use the table's
-available write capacity. The history collector does not use SQS.
+Each run writes completed actions directly to DynamoDB in batches of up to 25 references per item. Full
+batches are written in the background, and the run waits for the remaining writes before returning. If MediaWiki
+doesn't return the action ID, the writer looks it up using the run marker and the authenticated wiki account.
+History failures are logged without failing the bot. An interrupted invocation can leave its history incomplete.
 
 Run pages show 50 actions per page and check the wiki's public API for current visibility. Purges, dry runs,
 and existing diagnostic log writes from the logger decorator do not add history entries.

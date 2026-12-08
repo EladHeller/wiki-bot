@@ -65,7 +65,7 @@ export async function main(event: {
     const visible = await visibleActions(actions, runId);
     const content = visible.length
       ? `<ul>${visible.map(listItem).join('')}</ul>`
-      : '<p>אין פעולות זמינות בעמוד הזה. פעולות חדשות עשויות להופיע לאחר כמה דקות.</p>';
+      : '<p>אין פעולות זמינות בעמוד הזה. פעולות עשויות להופיע בהמשך הריצה.</p>';
     const previousLink = cursor ? `<a href="/run/${runId}">לראש הרשימה</a>` : '';
     const nextLink = next ? `<a href="?cursor=${encodeURIComponent(next)}">עוד פעולות</a>` : '';
     return page(200, heading, `${content}<nav>${previousLink}${nextLink}</nav>`);

@@ -60,10 +60,6 @@ Resources:
           - Effect: Allow
             Action: dynamodb:PutItem
             Resource: !Sub arn:${AWS::Partition}:dynamodb:${WikiRunHistoryRegion}:${AWS::AccountId}:table/wiki-bot-run-history
-            Condition:
-              ForAllValues:StringEquals:
-                dynamodb:LeadingKeys:
-                  - '!windows'
 
   KineretLevelFunction:
     Type: AWS::Serverless::Function

@@ -1,5 +1,5 @@
+import { setTimeout } from 'node:timers/promises';
 import { isWikiHost, summaryRunId } from './identity';
-import type { HistoryWindow } from './windows';
 
 export type ActionReference = {
   wiki: string;
@@ -29,14 +29,19 @@ type WikiQuery = {
   error?: { code: string };
 };
 
-export async function publicWikiQuery(wiki: string, params: Record<string, string>): Promise<WikiQuery> {
+export async function publicWikiQuery(
+  wiki: string,
+  params: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<WikiQuery> {
   if (!isWikiHost(wiki)) throw new Error('Unsupported Wikimedia wiki');
   const search = new URLSearchParams({
     action: 'query', format: 'json', formatversion: '2', maxlag: '5', ...params,
   });
+  const timeout = AbortSignal.timeout(12_000);
   const response = await fetch(`https://${wiki}/w/api.php?${search}`, {
     headers: { 'User-Agent': 'Sapper-bot run history (https://github.com/EladHeller/wiki-bot)' },
-    signal: AbortSignal.timeout(12_000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     redirect: 'error',
   });
   if (!response.ok) throw new Error(`MediaWiki returned HTTP ${response.status}`);
@@ -45,35 +50,50 @@ export async function publicWikiQuery(wiki: string, params: Record<string, strin
   return result;
 }
 
-export async function readWindowPage(
-  window: HistoryWindow,
-  kind: ActionReference['kind'],
-  continuation?: Record<string, string>,
-) {
+export async function findRunActions(lookup: {
+  wiki: string;
+  kind: ActionReference['kind'];
+  runId: string;
+  actor: string;
+  started: number;
+  finished: number;
+  logType?: string;
+  signal?: AbortSignal;
+}): Promise<ActionReference[]> {
   const {
-    wiki, actor, minute, runId,
-  } = window;
-  const start = new Date(minute - 5_000).toISOString();
-  const end = new Date(minute + 120_000).toISOString();
+    wiki, actor, started, finished, runId, kind, logType, signal,
+  } = lookup;
   const list = kind === 'edit' ? 'usercontribs' : 'logevents';
   const prefix = kind === 'edit' ? 'uc' : 'le';
   const params = {
     list,
     [`${prefix}user`]: actor,
     [`${prefix}dir`]: 'newer',
-    [`${prefix}start`]: start,
-    [`${prefix}end`]: end,
+    [`${prefix}start`]: new Date(started - 5_000).toISOString(),
+    [`${prefix}end`]: new Date(finished + 5_000).toISOString(),
     [`${prefix}limit`]: '100',
     [`${prefix}prop`]: 'ids|timestamp|comment',
+    ...(logType && { letype: logType }),
   };
-  const result = await publicWikiQuery(wiki, { ...params, ...continuation });
-  const actions = (result.query?.[list] ?? []).flatMap((entry): ActionReference[] => {
-    const id = entry.revid ?? entry.logid;
-    return id && summaryRunId(entry.comment) === runId ? [{
-      wiki, kind, id, timestamp: entry.timestamp,
-    }] : [];
-  });
-  return { actions, next: result.continue };
+  const actions: ActionReference[] = [];
+  for (const delay of [0, 1_000]) {
+    if (delay) await setTimeout(delay, undefined, { signal });
+    let continuation: Record<string, string> | undefined;
+    do {
+      const result = await publicWikiQuery(wiki, { ...params, ...continuation }, signal);
+      (result.query?.[list] ?? []).forEach((entry) => {
+        const id = entry.revid ?? entry.logid;
+        if (id && summaryRunId(entry.comment) === runId) {
+          actions.push({
+            wiki, kind, id, timestamp: entry.timestamp,
+          });
+        }
+      });
+      continuation = result.continue;
+    } while (continuation);
+    if (actions.length) break;
+  }
+  return actions;
 }
 
 const logLabels: Record<string, string> = {
