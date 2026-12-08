@@ -108,6 +108,7 @@ describe('wiki bot run history', () => {
         .toStrictEqual([undefined, undefined, runId]);
       expect(() => withRun('host/path', () => {})).toThrow('runId');
       expect(() => withRun(123, () => {})).toThrow('runId');
+      expect(() => withRun('double__underscore', () => {})).toThrow('runId');
     });
 
     it('preserves section and summary text and recognizes only complete run markers', () => {

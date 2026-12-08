@@ -1,11 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-const runIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const runIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$/;
 const toolNamePattern = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const projects = 'wikipedia|wiktionary|wikisource|wikibooks|wikinews|wikivoyage|wikiquote|wikiversity|wikimedia';
 const wikiHostPattern = new RegExp(`^(?:[a-z0-9-]+\\.(?:${projects})|www\\.wikidata)\\.org$`);
-const linkPattern = /\[\[:toolforge:[a-z0-9][a-z0-9-]{0,31}\/run\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})\|ריצה \1\]\]/;
+const linkPattern = /\[\[:toolforge:[a-z0-9][a-z0-9-]{0,31}\/run\/([a-zA-Z0-9][a-zA-Z0-9-]{0,63})\|ריצה \1\]\]/;
 
 type WikiRun = {
   id: string;
@@ -34,7 +34,7 @@ export function withRun<T>(requestedId: unknown, callback: (runId: string) => T)
   const existing = currentRun();
   if (requestedId === undefined && existing) return callback(existing.id);
   const id = requestedId === undefined ? randomBytes(12).toString('hex') : requestedId;
-  if (!isRunId(id)) throw new Error('runId must be 1–64 ASCII letters, digits, underscores or hyphens and start with a letter or digit');
+  if (!isRunId(id)) throw new Error('runId must be 1–64 ASCII letters, digits or hyphens and start with a letter or digit');
   return runs.run({ id, pendingWindows: new Map() }, callback, id);
 }
 

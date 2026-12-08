@@ -124,7 +124,7 @@ The default redirect path preserves `/run/<runId>`. Once the redirect is ready, 
 `WIKI_RUN_HISTORY_TOOL_NAME` to the Toolforge tool name and deploy. An empty value leaves the run links disabled.
 
 Scheduled invocations get a random run ID. Set `runId` in a manual Lambda event to choose the ID, or run
-`npm run dev -- --run-id=example-run` locally. The same supplied ID intentionally groups activities together.
+`npm run dev -- --run-id=example-run` locally. Supplied IDs may use ASCII letters, digits and hyphens. The same supplied ID intentionally groups activities together.
 For local writes, set `RUN_HISTORY_TOOL_NAME`, `RUN_HISTORY_QUEUE_URL` (the `wiki-bot-run-history` SQS queue URL),
 and `RUN_HISTORY_REGION` in `.env` and use AWS credentials allowed to send messages to that queue.
 When the tool name is set, a failed enqueue stops the affected write before it is sent to MediaWiki.
