@@ -19,6 +19,7 @@ type WikiEntry = {
   timestamp: string;
   title?: string;
   comment?: string;
+  commenthidden?: boolean;
   type?: string;
   action?: string;
 };
@@ -50,10 +51,22 @@ export async function publicWikiQuery(
   return result;
 }
 
+type ActionMatch = { runId: string } | { summary: string; titles: string[] };
+
+function matchingEntries(entries: WikiEntry[], match: ActionMatch) {
+  if ('runId' in match) return entries.filter((entry) => summaryRunId(entry.comment) === match.runId);
+  const matching = entries.filter((entry) => entry.comment === match.summary);
+  const byTitle = Map.groupBy(matching, (entry) => entry.title);
+  return match.titles.flatMap((title) => {
+    const candidates = byTitle.get(title.replaceAll('_', ' ').trim()) ?? [];
+    return candidates.length === 1 ? candidates : [];
+  });
+}
+
 export async function findRunActions(lookup: {
   wiki: string;
   kind: ActionReference['kind'];
-  runId: string;
+  match: ActionMatch;
   actor: string;
   started: number;
   finished: number;
@@ -61,7 +74,7 @@ export async function findRunActions(lookup: {
   signal?: AbortSignal;
 }): Promise<ActionReference[]> {
   const {
-    wiki, actor, started, finished, runId, kind, logType, signal,
+    wiki, actor, started, finished, match, kind, logType, signal,
   } = lookup;
   const list = kind === 'edit' ? 'usercontribs' : 'logevents';
   const prefix = kind === 'edit' ? 'uc' : 'le';
@@ -72,35 +85,33 @@ export async function findRunActions(lookup: {
     [`${prefix}start`]: new Date(started - 5_000).toISOString(),
     [`${prefix}end`]: new Date(finished + 5_000).toISOString(),
     [`${prefix}limit`]: '100',
-    [`${prefix}prop`]: 'ids|timestamp|comment',
+    [`${prefix}prop`]: 'ids|title|timestamp|comment',
     ...(logType && { letype: logType }),
   };
-  const actions: ActionReference[] = [];
   for (const delay of [0, 1_000]) {
+    const entries: WikiEntry[] = [];
     if (delay) await setTimeout(delay, undefined, { signal });
     let continuation: Record<string, string> | undefined;
     do {
       const result = await publicWikiQuery(wiki, { ...params, ...continuation }, signal);
-      (result.query?.[list] ?? []).forEach((entry) => {
-        const id = entry.revid ?? entry.logid;
-        if (id && summaryRunId(entry.comment) === runId) {
-          actions.push({
-            wiki, kind, id, timestamp: entry.timestamp,
-          });
-        }
-      });
+      entries.push(...(result.query?.[list] ?? []).filter((entry) => entry.revid || entry.logid));
       continuation = result.continue;
     } while (continuation);
-    if (actions.length) break;
+    const matched = matchingEntries(entries, match);
+    if (matched.length) {
+      return matched.map(({ revid, logid, timestamp }) => ({
+        wiki, kind, id: Number(revid ?? logid), timestamp,
+      }));
+    }
   }
-  return actions;
+  return [];
 }
 
 const logLabels: Record<string, string> = {
   move: 'העברה', protect: 'הגנה', unprotect: 'ביטול הגנה', delete: 'מחיקה', restore: 'שחזור', upload: 'העלאה',
 };
 
-async function publicActionsForGroup(group: ActionReference[], runId: string): Promise<PublicAction[]> {
+async function publicActionsForGroup(group: ActionReference[]): Promise<PublicAction[]> {
   const { wiki, kind } = group[0];
   const ids = group.map(({ id }) => id).join('|');
   const result = kind === 'edit'
@@ -116,14 +127,14 @@ async function publicActionsForGroup(group: ActionReference[], runId: string): P
   const byId = new Map(entries.map((entry) => [entry.revid ?? entry.logid, entry]));
   return group.flatMap((action): PublicAction[] => {
     const entry = byId.get(action.id);
-    if (!entry?.title || summaryRunId(entry.comment) !== runId) return [];
+    if (!entry?.title || entry.comment === undefined || entry.commenthidden) return [];
     const label = kind === 'edit' ? 'עריכה' : logLabels[entry.action ?? ''] ?? logLabels[entry.type ?? ''] ?? 'פעולת יומן';
     return [{ ...action, title: entry.title, label }];
   });
 }
 
-export async function visibleActions(actions: ActionReference[], runId: string): Promise<PublicAction[]> {
+export async function visibleActions(actions: ActionReference[]): Promise<PublicAction[]> {
   const grouped = Map.groupBy(actions, ({ wiki, kind }) => `${wiki}/${kind}`);
-  const results = await Promise.all(Array.from(grouped.values(), (group) => publicActionsForGroup(group, runId)));
+  const results = await Promise.all(Array.from(grouped.values(), publicActionsForGroup));
   return results.flat().sort((a, b) => b.timestamp.localeCompare(a.timestamp));
 }
