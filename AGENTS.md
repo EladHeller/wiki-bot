@@ -12,7 +12,7 @@ Hebrew Wikipedia/Wikidata bot on AWS Lambda (`nodejs24.x`). Read `package.json`,
 
 ## AWS costs
 
-- Verify pricing, idle and peak usage, and the account's remaining Free Tier before introducing AWS resources. State what may be billed and leave unverified billable infrastructure off by default.
+- Verify pricing, idle and peak usage, and the account's remaining Free Tier before introducing AWS resources. State the expected cost and what may incur charges.
 
 ## When to load skills
 

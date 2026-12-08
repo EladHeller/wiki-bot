@@ -1,5 +1,5 @@
-import { isRunId, isWikiHost, summaryRunId } from './identity';
-import type { HistoryWindow } from './trackWrite';
+import { isWikiHost, summaryRunId } from './identity';
+import type { HistoryWindow } from './windows';
 
 export type ActionReference = {
   wiki: string;
@@ -45,16 +45,11 @@ export async function publicWikiQuery(wiki: string, params: Record<string, strin
   return result;
 }
 
-export function parseWindow(body: string): HistoryWindow {
-  const value = JSON.parse(body) as HistoryWindow;
-  if (!isRunId(value.runId) || !isWikiHost(value.wiki)
-    || !value.actor || !Number.isSafeInteger(value.minute) || value.minute % 60_000 !== 0) {
-    throw new Error('Invalid run history window');
-  }
-  return value;
-}
-
-export async function* actionsInWindow(window: HistoryWindow, kind: ActionReference['kind']) {
+export async function readWindowPage(
+  window: HistoryWindow,
+  kind: ActionReference['kind'],
+  continuation?: Record<string, string>,
+) {
   const {
     wiki, actor, minute, runId,
   } = window;
@@ -68,20 +63,17 @@ export async function* actionsInWindow(window: HistoryWindow, kind: ActionRefere
     [`${prefix}dir`]: 'newer',
     [`${prefix}start`]: start,
     [`${prefix}end`]: end,
-    [`${prefix}limit`]: 'max',
+    [`${prefix}limit`]: '100',
     [`${prefix}prop`]: 'ids|timestamp|comment',
   };
-  let continuation: WikiQuery['continue'] = {};
-  while (continuation) {
-    const result = await publicWikiQuery(wiki, { ...params, ...continuation });
-    yield (result.query?.[list] ?? []).flatMap((entry): ActionReference[] => {
-      const id = entry.revid ?? entry.logid;
-      return id && summaryRunId(entry.comment) === runId ? [{
-        wiki, kind, id, timestamp: entry.timestamp,
-      }] : [];
-    });
-    continuation = result.continue;
-  }
+  const result = await publicWikiQuery(wiki, { ...params, ...continuation });
+  const actions = (result.query?.[list] ?? []).flatMap((entry): ActionReference[] => {
+    const id = entry.revid ?? entry.logid;
+    return id && summaryRunId(entry.comment) === runId ? [{
+      wiki, kind, id, timestamp: entry.timestamp,
+    }] : [];
+  });
+  return { actions, next: result.continue };
 }
 
 const logLabels: Record<string, string> = {

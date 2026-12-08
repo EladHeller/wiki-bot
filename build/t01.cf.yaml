@@ -39,19 +39,10 @@ Parameters:
     Type: String
   VectorStoreID:
     Type: String
-  WikiRunHistoryEnabled:
-    Type: String
-    Default: 'false'
-    AllowedValues:
-      - 'false'
-      - 'true'
   WikiRunToolName:
     Type: String
     Default: ''
     AllowedPattern: '^$|^[a-z0-9][a-z0-9-]{0,31}$'
-
-Conditions:
-  RunHistoryEnabled: !Equals [!Ref WikiRunHistoryEnabled, 'true']
 
 Globals:
   Function:
@@ -71,8 +62,8 @@ Globals:
         PASSWORD: !Ref WikiPassword
         BASE_URL: !Ref WikiBaseUrl
         BOT_NAME: !Ref WikiBotName
-        RUN_HISTORY_TOOL_NAME: !If [RunHistoryEnabled, !Ref WikiRunToolName, '']
-        RUN_HISTORY_QUEUE_URL: !If [RunHistoryEnabled, !Ref RunHistoryQueue, '']
+        RUN_HISTORY_TOOL_NAME: !Ref WikiRunToolName
+        RUN_HISTORY_TABLE: !Ref RunHistoryTable
         RUN_HISTORY_REGION: !Ref AWS::Region
 
 Resources:
@@ -82,7 +73,7 @@ Resources:
       FunctionName: Market-value-function
       Handler: dist/marketValue/index.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       MemorySize: 2048
       Events:
         Schedule:
@@ -97,7 +88,7 @@ Resources:
       FunctionName: US-stocks-function
       Handler: dist/usMarketValue/index.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       Timeout: 900
       MemorySize: 2048
       Events:
@@ -113,7 +104,7 @@ Resources:
       FunctionName: purge-birthday-function
       Handler: dist/purge.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       MemorySize: 512
       Events:
         Schedule:
@@ -128,7 +119,7 @@ Resources:
       FunctionName: protect-templates-function
       Handler: dist/admin/protect.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       Environment:
         Variables:
           USER_NAME: !Ref WikiProtectUserName
@@ -146,7 +137,7 @@ Resources:
       FunctionName: delete-redirects-function
       Handler: dist/admin/deleteRedirects.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       Environment:
         Variables:
           USER_NAME: !Ref WikiDeleteUserName
@@ -164,7 +155,7 @@ Resources:
       FunctionName: copyright-violation-function
       Handler: dist/maintenance/copyrightViolation.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       Events:
         Schedule:
           Type: Schedule
@@ -178,7 +169,7 @@ Resources:
       FunctionName: copyright-violation-edit-function
       Handler: dist/maintenance/copyrightViolationEdit.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       Events:
         Schedule:
           Type: Schedule
@@ -192,7 +183,7 @@ Resources:
       FunctionName: archive-logs-function
       Handler: dist/maintenance/archiveBot/index.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       Events:
         Schedule:
           Type: Schedule
@@ -206,7 +197,7 @@ Resources:
       FunctionName: archive-closed-discussions-function
       Handler: dist/maintenance/closedDiscussionsArchiveBot/index.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       Events:
         Schedule:
           Type: Schedule
@@ -220,7 +211,7 @@ Resources:
       FunctionName: archive-user-talk-function
       Handler: dist/maintenance/userTalkArchiveBot/index.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       Events:
         Schedule:
           Type: Schedule
@@ -234,7 +225,7 @@ Resources:
       FunctionName: archive-bot-users-function
       Handler: dist/maintenance/archiveBotUsers/index.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       Events:
         Schedule:
           Type: Schedule
@@ -248,7 +239,7 @@ Resources:
       FunctionName: run-scripts-function
       Handler: dist/experiments/lambda.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
 
   IndexesBotFunction:
     Type: AWS::Serverless::Function
@@ -256,7 +247,7 @@ Resources:
       FunctionName: indexes-function
       Handler: dist/indexesBot/index.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       Events:
         Schedule:
           Type: Schedule
@@ -270,7 +261,7 @@ Resources:
       FunctionName: record-charts-function
       Handler: dist/recordCharts/index.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       Timeout: 120
       Events:
         Schedule:
@@ -291,7 +282,7 @@ Resources:
             Action: sts:AssumeRole
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       Policies:
         - PolicyName: iron-swords-dlq-send
           PolicyDocument:
@@ -320,8 +311,8 @@ Resources:
           PASSWORD: !Ref WikiPassword
           BASE_URL: !Ref WikiBaseUrl
           BOT_NAME: !Ref WikiBotName
-          RUN_HISTORY_TOOL_NAME: !If [RunHistoryEnabled, !Ref WikiRunToolName, '']
-          RUN_HISTORY_QUEUE_URL: !If [RunHistoryEnabled, !Ref RunHistoryQueue, '']
+          RUN_HISTORY_TOOL_NAME: !Ref WikiRunToolName
+          RUN_HISTORY_TABLE: !Ref RunHistoryTable
           RUN_HISTORY_REGION: !Ref AWS::Region
       EphemeralStorage:
         Size: 2048
@@ -341,7 +332,7 @@ Resources:
       FunctionName: wiki-bot-dlq-logger
       Handler: dist/dlq/index.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       Timeout: 60
       MemorySize: 512
       Events:
@@ -380,7 +371,7 @@ Resources:
             Action: sts:AssumeRole
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       Policies:
         - PolicyName: tag-bot-playwright-queue-access
           PolicyDocument:
@@ -412,8 +403,8 @@ Resources:
           PASSWORD: !Ref WikiPassword
           BASE_URL: !Ref WikiBaseUrl
           BOT_NAME: !Ref WikiBotName
-          RUN_HISTORY_TOOL_NAME: !If [RunHistoryEnabled, !Ref WikiRunToolName, '']
-          RUN_HISTORY_QUEUE_URL: !If [RunHistoryEnabled, !Ref RunHistoryQueue, '']
+          RUN_HISTORY_TOOL_NAME: !Ref WikiRunToolName
+          RUN_HISTORY_TABLE: !Ref RunHistoryTable
           RUN_HISTORY_REGION: !Ref AWS::Region
       ImageConfig:
         Command:
@@ -444,7 +435,7 @@ Resources:
       FunctionName: tag-bot-function
       Handler: dist/tag-bot/index.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
         - Statement:
             - Effect: Allow
               Action:
@@ -484,7 +475,7 @@ Resources:
       FunctionName: drafts-on-wrong-categories-function
       Handler: dist/maintenance/removeDraftsFromCategories/index.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       MemorySize: 2048
       EphemeralStorage:
         Size: 2048
@@ -501,7 +492,7 @@ Resources:
       FunctionName: sport-personality-templates-years-format-function
       Handler: dist/sportPersonalityTemplatesYearsFormat/index.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       MemorySize: 2048
       EphemeralStorage:
         Size: 2048
@@ -517,7 +508,7 @@ Resources:
       FunctionName: information-template-cleanup-function
       Handler: dist/informationTemplateCleanup/index.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       MemorySize: 2048
       EphemeralStorage:
         Size: 2048
@@ -534,7 +525,7 @@ Resources:
       FunctionName: exchange-rates-function
       Handler: dist/exchangeRates/index.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       Timeout: 30
       MemorySize: 512
       Events:
@@ -550,7 +541,7 @@ Resources:
       FunctionName: ai-generated-images-function
       Handler: dist/maintenance/aiGeneratedImages/index.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       MemorySize: 2048
       Events:
         Schedule:
@@ -565,7 +556,7 @@ Resources:
       FunctionName: interwiki-links-function
       Handler: dist/interwikiLinks/entry.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       MemorySize: 2048
       Events:
         Schedule:
@@ -580,7 +571,7 @@ Resources:
       FunctionName: new-categories-function
       Handler: dist/maintenance/newCategories/index.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       MemorySize: 256
       Events:
         Schedule:
@@ -595,7 +586,7 @@ Resources:
       FunctionName: inactive-knowledge-experts-function
       Handler: dist/maintenance/inactiveKnowledgeExperts/index.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       ReservedConcurrentExecutions: 1
       Timeout: 900
       MemorySize: 512
@@ -616,7 +607,7 @@ Resources:
       FunctionName: usurped-domains-function
       Handler: dist/maintenance/usurpedDomains/index.main
       Policies:
-        - !If [RunHistoryEnabled, !Ref QueueRunHistoryPolicy, !Ref AWS::NoValue]
+        - !Ref RecordRunHistoryPolicy
       ReservedConcurrentExecutions: 1
       Events:
         Schedule:
@@ -627,12 +618,16 @@ Resources:
             Enabled: false
 
   RunHistoryTable:
-    Condition: RunHistoryEnabled
     Type: AWS::DynamoDB::Table
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
-      BillingMode: PAY_PER_REQUEST
+      TableName: wiki-bot-run-history
+      BillingMode: PROVISIONED
+      TableClass: STANDARD
+      ProvisionedThroughput:
+        ReadCapacityUnits: 8
+        WriteCapacityUnits: 20
       AttributeDefinitions:
         - AttributeName: runId
           AttributeType: S
@@ -644,62 +639,86 @@ Resources:
         - AttributeName: action
           KeyType: RANGE
 
-  RunHistoryQueue:
-    Condition: RunHistoryEnabled
-    Type: AWS::SQS::Queue
-    Properties:
-      QueueName: wiki-bot-run-history
-      VisibilityTimeout: 540
-      MessageRetentionPeriod: 1209600
-      RedrivePolicy:
-        deadLetterTargetArn: !GetAtt RunHistoryDlq.Arn
-        maxReceiveCount: 5
-
-  RunHistoryDlq:
-    Condition: RunHistoryEnabled
-    Type: AWS::SQS::Queue
-    Properties:
-      MessageRetentionPeriod: 1209600
-
-  QueueRunHistoryPolicy:
-    Condition: RunHistoryEnabled
+  RecordRunHistoryPolicy:
     Type: AWS::IAM::ManagedPolicy
     Properties:
       PolicyDocument:
         Version: 2012-10-17
         Statement:
           - Effect: Allow
-            Action: sqs:SendMessage
-            Resource: !GetAtt RunHistoryQueue.Arn
+            Action: dynamodb:PutItem
+            Resource: !GetAtt RunHistoryTable.Arn
+            Condition:
+              ForAllValues:StringEquals:
+                dynamodb:LeadingKeys:
+                  - '!windows'
+
+  RunHistoryCollectorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: collect-run-history
+          PolicyDocument:
+            Version: 2012-10-17
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:Query
+                  - dynamodb:BatchWriteItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                Resource: !GetAtt RunHistoryTable.Arn
 
   RunHistoryCollector:
-    Condition: RunHistoryEnabled
-    Type: AWS::Serverless::Function
+    Type: AWS::Lambda::Function
     Properties:
+      Runtime: nodejs26.x
       Handler: dist/runHistory/collect.main
-      Timeout: 90
+      Timeout: 50
       MemorySize: 256
+      ReservedConcurrentExecutions: 1
+      Code:
+        S3Bucket: !Ref BucketCodeName
+        S3Key: dist.zip
+        S3ObjectVersion: !Ref DistCodeVersionId
+      Role: !GetAtt RunHistoryCollectorRole.Arn
       Environment:
         Variables:
-          USER_NAME: ''
-          PASSWORD: ''
           RUN_HISTORY_TABLE: !Ref RunHistoryTable
-      Policies:
-        - Statement:
-            - Effect: Allow
-              Action: dynamodb:BatchWriteItem
-              Resource: !GetAtt RunHistoryTable.Arn
-      Events:
-        CollectWindow:
-          Type: SQS
-          Properties:
-            Queue: !GetAtt RunHistoryQueue.Arn
-            BatchSize: 1
-            ScalingConfig:
-              MaximumConcurrency: 4
+
+  RunHistorySchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      ScheduleExpression: rate(2 minutes)
+      Targets:
+        - Id: RunHistoryCollector
+          Arn: !GetAtt RunHistoryCollector.Arn
+
+  RunHistoryCollectorInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref RunHistoryCollector
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt RunHistorySchedule.Arn
+
+  RunHistoryCollectorInvokeConfig:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref RunHistoryCollector
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 0
 
   RunHistoryViewerRole:
-    Condition: RunHistoryEnabled
     Type: AWS::IAM::Role
     Properties:
       AssumeRolePolicyDocument:
@@ -721,7 +740,6 @@ Resources:
                 Resource: !GetAtt RunHistoryTable.Arn
 
   RunHistoryViewer:
-    Condition: RunHistoryEnabled
     Type: AWS::Lambda::Function
     Properties:
       Runtime: nodejs26.x
@@ -738,14 +756,12 @@ Resources:
           RUN_HISTORY_TABLE: !Ref RunHistoryTable
 
   RunHistoryViewerUrl:
-    Condition: RunHistoryEnabled
     Type: AWS::Lambda::Url
     Properties:
       AuthType: NONE
       TargetFunctionArn: !GetAtt RunHistoryViewer.Arn
 
   RunHistoryViewerUrlPermission:
-    Condition: RunHistoryEnabled
     Type: AWS::Lambda::Permission
     Properties:
       Action: lambda:InvokeFunctionUrl
@@ -754,7 +770,6 @@ Resources:
       Principal: '*'
 
   RunHistoryViewerInvokePermission:
-    Condition: RunHistoryEnabled
     Type: AWS::Lambda::Permission
     Properties:
       Action: lambda:InvokeFunction
@@ -764,5 +779,4 @@ Resources:
 
 Outputs:
   RunHistoryUrl:
-    Condition: RunHistoryEnabled
     Value: !GetAtt RunHistoryViewerUrl.FunctionUrl

@@ -2,7 +2,7 @@ import { BatchWriteItemCommand, DynamoDBClient, QueryCommand } from '@aws-sdk/cl
 import { setTimeout } from 'node:timers/promises';
 import type { ActionReference } from './wiki';
 
-const dynamo = new DynamoDBClient({});
+export const dynamo = new DynamoDBClient({ region: process.env.RUN_HISTORY_REGION });
 const pageSize = 50;
 const keyPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z#[a-z0-9.-]+#(?:edit|log)#\d+$/;
 

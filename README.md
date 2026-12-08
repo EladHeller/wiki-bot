@@ -116,12 +116,7 @@ IAM role with the deployment permissions and this trust policy:
 Set `AWS_ROLE_ARN` as a GitHub Actions variable on the `production` environment.
 ### Run history
 
-Production writes use plain run IDs by default. To create the AWS run history infrastructure, set the
-GitHub Actions variable `WIKI_RUN_HISTORY_ENABLED` to `true` and deploy. Check the account's available
-Free Tier and pricing before enabling it. DynamoDB on-demand requests, SQS polling, and calls to the public
-viewer can incur charges. Disabling an existing deployment retains the DynamoDB table and its stored data.
-
-An enabled production deployment outputs `RunHistoryUrl` from the primary `wiki-bot` stack. It serves
+The production deployment outputs `RunHistoryUrl` from the primary `wiki-bot` stack. It serves
 `/run/<runId>` directly from AWS. To make that URL reachable from MediaWiki edit summaries, create one Toolforge
 tool and run its [shared HTTP redirect container](https://wikitech.wikimedia.org/wiki/Tool:Containers#Redirect_container).
 Set `REDIRECT_HOST` to the hostname of `RunHistoryUrl` (or a public AWS domain in front of it).
@@ -131,14 +126,15 @@ are indexed in AWS.
 
 Scheduled invocations get a random run ID. Set `runId` in a manual Lambda event to choose the ID, or run
 `npm run dev -- --run-id=example-run` locally. Supplied IDs may use ASCII letters, digits and hyphens. The same supplied ID intentionally groups activities together.
-Local writes use plain run IDs by default. To index local writes in AWS, set `RUN_HISTORY_QUEUE_URL`
-(the `wiki-bot-run-history` SQS queue URL) and `RUN_HISTORY_REGION` in `.env` and use AWS credentials
-allowed to send messages to that queue. Set `RUN_HISTORY_TOOL_NAME` to make those IDs clickable.
-When indexing is configured, a failed enqueue stops the affected write before it is sent to MediaWiki.
+Local writes use plain run IDs by default. To index them, set `RUN_HISTORY_TABLE=wiki-bot-run-history` and
+`RUN_HISTORY_REGION` in `.env` and use AWS credentials allowed to put window items in that table. Set
+`RUN_HISTORY_TOOL_NAME` to make those IDs clickable.
 
-The producer queues one lookup window per active minute, wiki and authenticated account before writing to the wiki.
-The collector retries failed lookups through SQS and indexes matching public revision and log IDs in DynamoDB.
-The delayed lookup covers writes accepted before the bot process died or the HTTP response was lost.
-Run pages can take a few minutes to fill in. They show 50 actions per page and check visibility against the public
-wiki API when opened, so a later suppression is reflected. Purges, local dry runs, and existing diagnostic log
-writes from the logger decorator do not add run-history entries.
+The deployment creates a DynamoDB Standard table with fixed provisioned capacity of 8 RCUs and 20 WCUs.
+Each writer records one pending lookup per active minute, wiki and account before sending the first write.
+The collector checks the table every two minutes and saves its position between wiki API pages. It resumes
+unfinished windows on the next invocation. Large runs may take longer to appear when they use the table's
+available write capacity. The history collector does not use SQS.
+
+Run pages show 50 actions per page and check the wiki's public API for current visibility. Purges, dry runs,
+and existing diagnostic log writes from the logger decorator do not add history entries.

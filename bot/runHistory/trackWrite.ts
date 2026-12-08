@@ -1,5 +1,5 @@
-import { SendMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
 import { addRunMarker, currentRun, isWikiHost } from './identity';
+import { registerWindow } from './windows';
 
 const summaryFields = new Map([
   ['edit', 'summary'], ['rollback', 'summary'], ['discussiontoolsedit', 'summary'],
@@ -9,30 +9,16 @@ const summaryFields = new Map([
 
 const WINDOW_MS = 60_000;
 export const WIKI_WRITE_TIMEOUT_MS = 30_000;
-export const INDEX_DELAY_SECONDS = 150;
-
-export type HistoryWindow = { runId: string; wiki: string; actor: string; minute: number };
-
-const queue = new SQSClient({ region: process.env.RUN_HISTORY_REGION });
-
-async function enqueueWindow(queueUrl: string, window: HistoryWindow): Promise<void> {
-  await queue.send(new SendMessageCommand({
-    QueueUrl: queueUrl,
-    DelaySeconds: INDEX_DELAY_SECONDS,
-    MessageBody: JSON.stringify(window),
-  }), { abortSignal: AbortSignal.timeout(8_000) });
-}
-
 export default async function trackWrite(
   apiUrl: string,
   path: string,
   method: string | undefined,
   data: unknown,
   username: () => Promise<string>,
-  enqueue = enqueueWindow,
+  register = registerWindow,
 ) {
   const run = currentRun();
-  const { RUN_HISTORY_TOOL_NAME: tool, RUN_HISTORY_QUEUE_URL: queueUrl } = process.env;
+  const { RUN_HISTORY_TOOL_NAME: tool, RUN_HISTORY_TABLE: table } = process.env;
   if (!run || method?.toUpperCase() !== 'POST' || !(data instanceof URLSearchParams)) return undefined;
   const url = new URL(apiUrl + path);
   const action = data.get('action') ?? url.searchParams.get('action');
@@ -40,8 +26,8 @@ export default async function trackWrite(
   if (!field) return undefined;
   const stamped = new URLSearchParams(data);
   stamped.set(field, addRunMarker(stamped.get(field) ?? '', run.id, tool));
-  if (!queueUrl) {
-    if (tool) throw new Error('Missing RUN_HISTORY_QUEUE_URL');
+  if (!table) {
+    if (tool) throw new Error('Missing RUN_HISTORY_TABLE');
     return stamped;
   }
   if (url.protocol !== 'https:' || !isWikiHost(url.hostname)) {
@@ -53,7 +39,7 @@ export default async function trackWrite(
   const key = JSON.stringify([url.hostname, actor, minute]);
   let pending = run.pendingWindows.get(key);
   if (!pending) {
-    pending = enqueue(queueUrl, {
+    pending = register(table, {
       runId: run.id, wiki: url.hostname, actor, minute,
     }).catch((error) => {
       run.pendingWindows.delete(key);
