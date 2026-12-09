@@ -69,7 +69,7 @@ const urlEvent = {
   rawPath: `/run/${runId}`,
   requestContext: { http: { method: 'GET' } },
 };
-const indexEvent = { ...urlEvent, rawPath: '/' };
+const indexEvent = { ...urlEvent, rawPath: '/runs' };
 const indexTime = new Date(minute).toISOString();
 const indexCursor = `date#${indexTime}#${runId}`;
 const indexPartition = { S: '!runs' };
@@ -577,6 +577,19 @@ describe('wiki bot run history', () => {
   });
 
   describe('run history viewer', () => {
+    it('redirects the old index URL and preserves its pagination cursor', async () => {
+      const root = { ...indexEvent, rawPath: '/' };
+
+      await expect(view(root)).resolves.toMatchObject({
+        statusCode: 302, headers: { location: '/runs' },
+      });
+      await expect(view({ ...root, queryStringParameters: { cursor: indexCursor } })).resolves.toMatchObject({
+        statusCode: 302, headers: { location: `/runs?cursor=${encodeURIComponent(indexCursor)}` },
+      });
+      expect(dynamoSend).not.toHaveBeenCalled();
+      await expect(view({ ...indexEvent, rawPath: '/runs/' })).resolves.toMatchObject({ statusCode: 200 });
+    });
+
     it('queries the next index page in descending date order and renders links and names', async () => {
       dynamoSend.mockResolvedValueOnce({
         Items: [
@@ -598,7 +611,9 @@ describe('wiki bot run history', () => {
       expect(page.body).toContain(`<a href="/run/${runId}-other">&lt;Archive&gt;</a>`);
       expect(page.body).toContain(`<a href="/run/${runId}">ריצה ${runId}</a>`);
       expect(page.body).toContain(`rel="next" href="?cursor=${encodeURIComponent(indexCursor)}"`);
-      expect(page.headers['content-security-policy']).toMatch(/script-src 'sha256-[^']+'; connect-src 'self'/);
+      expect(page.headers).toMatchObject({
+        'content-security-policy': expect.stringMatching(/script-src 'sha256-[^']+'; connect-src 'self'/),
+      });
     });
 
     it('loads the next index page when the link enters view and removes it on the last page', async () => {
@@ -607,7 +622,7 @@ describe('wiki bot run history', () => {
       }).mockResolvedValueOnce({ Items: [{ action: { S: `${indexCursor}-older` } }] });
       const first = await view(indexEvent);
       const older = await view(indexEvent);
-      const dom = new JSDOM(first.body, { url: 'https://runs.example/', runScripts: 'outside-only' });
+      const dom = new JSDOM(first.body, { url: 'https://runs.example/runs', runScripts: 'outside-only' });
       const observer = Promise.withResolvers<(entries: { isIntersecting: boolean }[]) => Promise<void>>();
       Object.assign(dom.window, {
         IntersectionObserver: function observerConstructor(callback: Parameters<typeof observer.resolve>[0]) {
@@ -763,6 +778,7 @@ describe('wiki bot run history', () => {
         `<h1>בוט ארכוב &amp; שיחות · ריצה ${runId}</h1>`,
         '&lt;a href=&quot;unsafe&quot;&gt;&#39;&amp;&lt;/a&gt;',
         `href="/run/${runId}"`,
+        'href="/runs"',
         `?cursor=${encodeURIComponent(logKey)}`,
       ];
 

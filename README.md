@@ -116,10 +116,17 @@ IAM role with the deployment permissions and this trust policy:
 Set `AWS_ROLE_ARN` as a GitHub Actions variable on the `production` environment.
 ### Run history
 
-The production deployment outputs `RunHistoryUrl` from the primary `wiki-bot` stack. It serves
-an index of recorded runs at `/` and individual run pages at `/run/<runId>` directly from AWS. The index
-lists the newest runs first and loads older pages as the reader scrolls. To make run pages reachable from
-MediaWiki edit summaries, create one Toolforge
+The production stack in `us-east-1` serves the index at `https://wikibot.eladheller.com/runs` and
+individual runs at `/run/<runId>`. Both the custom hostname and the original `RunHistoryUrl` Lambda
+endpoint support these paths. The old index path `/` redirects to `/runs`, retaining the pagination cursor.
+The index lists the newest runs first and loads older pages as the reader scrolls.
+
+The deploy workflow discovers the existing public `eladheller.com` Route 53 zone and provisions the
+site's DNS-validated ACM certificate and CloudFront aliases. CloudFront uses the existing Lambda URL
+and forwards pagination cursors without caching run history. The Lambda applies the wiki's current
+visibility rules on each request.
+
+To make run pages reachable from MediaWiki edit summaries, create one Toolforge
 tool and run its [shared HTTP redirect container](https://wikitech.wikimedia.org/wiki/Tool:Containers#Redirect_container).
 Set `REDIRECT_HOST` to the hostname of `RunHistoryUrl` (or a public AWS domain in front of it).
 The default redirect path preserves `/run/<runId>`. Once the redirect is ready, set the GitHub repository variable

@@ -118,6 +118,9 @@ async function main() {
       ParameterKey: 'WikiRunToolName',
       ParameterValue: process.env.WIKI_RUN_HISTORY_TOOL_NAME ?? '',
     }, {
+      ParameterKey: 'WikiSiteHostedZoneId',
+      ParameterValue: process.env.WIKI_SITE_HOSTED_ZONE_ID ?? '',
+    }, {
       ParameterKey: 'WikiProtectUserName',
       ParameterValue: process.env.PROTECT_USER_NAME,
     }, {
