@@ -117,7 +117,9 @@ Set `AWS_ROLE_ARN` as a GitHub Actions variable on the `production` environment.
 ### Run history
 
 The production deployment outputs `RunHistoryUrl` from the primary `wiki-bot` stack. It serves
-`/run/<runId>` directly from AWS. To make that URL reachable from MediaWiki edit summaries, create one Toolforge
+an index of recorded runs at `/` and individual run pages at `/run/<runId>` directly from AWS. The index
+lists the newest runs first and loads older pages as the reader scrolls. To make run pages reachable from
+MediaWiki edit summaries, create one Toolforge
 tool and run its [shared HTTP redirect container](https://wikitech.wikimedia.org/wiki/Tool:Containers#Redirect_container).
 Set `REDIRECT_HOST` to the hostname of `RunHistoryUrl` (or a public AWS domain in front of it).
 The default redirect path preserves `/run/<runId>`. Once the redirect is ready, set the GitHub repository variable
@@ -136,6 +138,8 @@ batches are written in the background, and the run waits for the remaining write
 doesn't return the action ID, the writer looks it up within the operation's time window using the authenticated
 wiki account and either the run link or the page and original summary or reason.
 History failures are logged without failing the bot. An interrupted invocation can leave its history incomplete.
+The writer adds a run to the index after storing its first action batch. Reusing a run ID preserves its original
+index entry. Listing runs queries the same table in date order.
 
 Run pages show the bot name when available and up to 50 actions per page, including edits to the bot's diagnostic
 log. The viewer checks the wiki's public API for current visibility. Purges and dry runs do not add history entries

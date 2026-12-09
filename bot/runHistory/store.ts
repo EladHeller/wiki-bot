@@ -1,14 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
-import { DynamoDBClient, PutItemCommand, QueryCommand } from '@aws-sdk/client-dynamodb';
+import {
+  DynamoDBClient, PutItemCommand, QueryCommand, TransactWriteItemsCommand, TransactionCanceledException,
+} from '@aws-sdk/client-dynamodb';
 import type { ActionReference } from './wiki';
 
 const dynamo = new DynamoDBClient({ region: process.env.RUN_HISTORY_REGION });
 export const historyBatchSize = 25;
 const pageSize = 50;
+const indexPageSize = 25;
+const indexPartition = { S: '!runs' };
+const datePrefix = 'date#';
 const keyPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z#(?:[a-z0-9.-]+#(?:edit|log)#\d+|batch#[a-f0-9-]{36})$/;
 
 export type RunWriteOptions = { botName?: string; signal?: AbortSignal };
+export type RunIndexEntry = { id: string; startedAt: string; botName?: string };
 
 export function isActionCursor(value: string): boolean {
   return value.length <= 150 && keyPattern.test(value);
@@ -68,4 +74,52 @@ export async function loadActions(runId: string, cursor: string | undefined, tab
     lastKey = actionKey;
   }
   return { actions, botName, next: result.LastEvaluatedKey?.action.S };
+}
+
+export async function indexRun(run: RunIndexEntry, tableName: string, signal?: AbortSignal) {
+  const { id, startedAt, botName } = run;
+  const timeout = AbortSignal.timeout(5_000);
+  try {
+    await dynamo.send(new TransactWriteItemsCommand({
+      TransactItems: [
+        {
+          Put: {
+            TableName: tableName,
+            Item: { runId: indexPartition, action: { S: `id#${id}` } },
+            ConditionExpression: 'attribute_not_exists(runId)',
+          },
+        },
+        {
+          Put: {
+            TableName: tableName,
+            Item: {
+              runId: indexPartition,
+              action: { S: `${datePrefix}${startedAt}#${id}` },
+              ...(botName && { botName: { S: botName } }),
+            },
+          },
+        },
+      ],
+    }), { abortSignal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+  } catch (error) {
+    if (!(error instanceof TransactionCanceledException)
+      || error.CancellationReasons?.[0]?.Code !== 'ConditionalCheckFailed') throw error;
+  }
+}
+
+export async function loadRunIndex(cursor: string | undefined, tableName: string) {
+  const result = await dynamo.send(new QueryCommand({
+    TableName: tableName,
+    KeyConditionExpression: 'runId = :index AND begins_with(#action, :date)',
+    ExpressionAttributeNames: { '#action': 'action' },
+    ExpressionAttributeValues: { ':index': indexPartition, ':date': { S: datePrefix } },
+    ExclusiveStartKey: cursor ? { runId: indexPartition, action: { S: cursor } } : undefined,
+    ScanIndexForward: false,
+    Limit: indexPageSize,
+  }));
+  const runs = (result.Items ?? []).map((item): RunIndexEntry => {
+    const [, startedAt, id] = String(item.action.S).split('#');
+    return { id, startedAt, botName: item.botName?.S };
+  });
+  return { runs, next: result.LastEvaluatedKey?.action.S };
 }
