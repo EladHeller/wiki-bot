@@ -8,6 +8,8 @@ export const historyBatchSize = 25;
 const pageSize = 50;
 const keyPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z#(?:[a-z0-9.-]+#(?:edit|log)#\d+|batch#[a-f0-9-]{36})$/;
 
+export type RunWriteOptions = { botName?: string; signal?: AbortSignal };
+
 export function isActionCursor(value: string): boolean {
   return value.length <= 150 && keyPattern.test(value);
 }
@@ -19,7 +21,12 @@ function actionFromKey(key: string): ActionReference {
   };
 }
 
-export async function storeActions(runId: string, actions: ActionReference[], tableName: string, signal?: AbortSignal) {
+export async function storeActions(
+  runId: string,
+  actions: ActionReference[],
+  tableName: string,
+  { botName, signal }: RunWriteOptions = {},
+) {
   const keys = [...new Set(actions.map(({
     timestamp, wiki, kind, id,
   }) => `${timestamp}#${wiki}#${kind}#${id}`))];
@@ -33,6 +40,7 @@ export async function storeActions(runId: string, actions: ActionReference[], ta
         runId: { S: runId },
         action: { S: `${timestamp}#batch#${randomUUID()}` },
         actions: { B: deflateRawSync(batch.join('\n')) },
+        ...(botName && { botName: { S: botName } }),
       },
     }), { abortSignal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   }
@@ -50,12 +58,14 @@ export async function loadActions(runId: string, cursor: string | undefined, tab
   }));
   const actions: ActionReference[] = [];
   let lastKey: string | undefined;
+  let botName: string | undefined;
   for (const item of result.Items ?? []) {
     const actionKey = String(item.action.S);
     const keys = item.actions?.B ? inflateRawSync(item.actions.B).toString().split('\n') : [actionKey];
-    if (actions.length + keys.length > pageSize) return { actions, next: lastKey };
+    if (actions.length + keys.length > pageSize) return { actions, botName, next: lastKey };
     actions.push(...keys.map(actionFromKey));
+    botName ??= item.botName?.S;
     lastKey = actionKey;
   }
-  return { actions, next: result.LastEvaluatedKey?.action.S };
+  return { actions, botName, next: result.LastEvaluatedKey?.action.S };
 }

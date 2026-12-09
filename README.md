@@ -137,5 +137,6 @@ doesn't return the action ID, the writer looks it up within the operation's time
 wiki account and either the run link or the page and original summary or reason.
 History failures are logged without failing the bot. An interrupted invocation can leave its history incomplete.
 
-Run pages show 50 actions per page and check the wiki's public API for current visibility. Purges, dry runs,
-and existing diagnostic log writes from the logger decorator do not add history entries.
+Run pages show the bot name when available and up to 50 actions per page, including edits to the bot's diagnostic
+log. The viewer checks the wiki's public API for current visibility. Purges and dry runs do not add history entries
+on their own.

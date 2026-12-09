@@ -36,7 +36,11 @@ export function currentRun() {
   return runs.getStore();
 }
 
-export async function withRun<T>(requestedId: unknown, callback: (runId: string) => T, remainingMs?: number) {
+export async function withRun<T>(
+  requestedId: unknown,
+  callback: (runId: string) => T,
+  { remainingMs, botName }: { remainingMs?: number; botName?: string } = {},
+) {
   const existing = currentRun();
   if (requestedId === undefined && existing) return callback(existing.id);
   const id = requestedId === undefined ? randomBytes(12).toString('hex') : requestedId;
@@ -44,7 +48,7 @@ export async function withRun<T>(requestedId: unknown, callback: (runId: string)
   const table = process.env.RUN_HISTORY_TABLE;
   const signal = existing?.signal ?? (table && remainingMs !== undefined
     ? AbortSignal.timeout(Math.max(0, remainingMs - 1_000)) : undefined);
-  const writer = table ? createRunWriter(id, table, signal) : undefined;
+  const writer = table ? createRunWriter(id, table, { signal, botName }) : undefined;
   return runs.run({ id, signal, writer }, async () => {
     try {
       return await callback(id);

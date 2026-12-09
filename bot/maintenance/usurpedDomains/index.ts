@@ -70,5 +70,7 @@ export async function main(
   context?: { getRemainingTimeInMillis(): number },
 ) {
   const { dryRun = false, runId } = event ?? {};
-  return withRun(runId, () => reportDomains(dryRun), context?.getRemainingTimeInMillis());
+  return withRun(runId, () => reportDomains(dryRun), {
+    botName: 'בוט קישורים חשודים', remainingMs: context?.getRemainingTimeInMillis(),
+  });
 }
