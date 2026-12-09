@@ -2,24 +2,32 @@ import { inflateRawSync } from 'node:zlib';
 import {
   afterEach, beforeEach, describe, expect, it, jest,
 } from '@jest/globals';
+import { JSDOM } from 'jsdom';
 import { logger } from '../utilities/logger';
 
 const callWiki = jest.fn<(request: any) => Promise<any>>();
 const dynamoSend = jest.fn<(command: { input: any }) => Promise<any>>();
+const indexSend = jest.fn<(command: { input: any }) => Promise<any>>();
 const wait = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
 
-class TestCommand {
-  readonly input: any;
+function TestCommand(input: any) {
+  return { input };
+}
 
-  constructor(input: any) {
-    this.input = input;
+class IndexCanceled extends Error {
+  constructor(readonly CancellationReasons?: { Code?: string }[]) {
+    super('Run index transaction canceled');
   }
 }
 
 jest.unstable_mockModule('@aws-sdk/client-dynamodb', () => ({
-  DynamoDBClient: jest.fn(() => ({ send: dynamoSend })),
+  DynamoDBClient: jest.fn(() => ({
+    send: (c: ReturnType<typeof TestCommand>) => (c.input.TransactItems ? indexSend(c) : dynamoSend(c)),
+  })),
   QueryCommand: TestCommand,
   PutItemCommand: TestCommand,
+  TransactWriteItemsCommand: TestCommand,
+  TransactionCanceledException: IndexCanceled,
 }));
 jest.unstable_mockModule('node:timers/promises', () => ({ setTimeout: wait }));
 jest.unstable_mockModule('axios', () => ({ default: { create: () => callWiki } }));
@@ -36,7 +44,9 @@ const { default: trackWrite } = await import('../runHistory/trackWrite');
 const {
   findRunActions, publicWikiQuery, visibleActions,
 } = await import('../runHistory/wiki');
-const { isActionCursor, loadActions, storeActions } = await import('../runHistory/store');
+const {
+  indexRun, isActionCursor, loadActions, storeActions,
+} = await import('../runHistory/store');
 const { main: view } = await import('../runHistory/view');
 const { default: BaseWikiApi } = await import('../wiki/BaseWikiApi');
 const { default: WikiApi } = await import('../wiki/WikiApi');
@@ -59,6 +69,10 @@ const urlEvent = {
   rawPath: `/run/${runId}`,
   requestContext: { http: { method: 'GET' } },
 };
+const indexEvent = { ...urlEvent, rawPath: '/' };
+const indexTime = new Date(minute).toISOString();
+const indexCursor = `date#${indexTime}#${runId}`;
+const indexPartition = { S: '!runs' };
 
 let fetchWiki: jest.SpiedFunction<typeof fetch>;
 let originalEnv: typeof process.env;
@@ -81,6 +95,7 @@ describe('wiki bot run history', () => {
     };
     jest.useFakeTimers({ now: minute });
     dynamoSend.mockReset().mockResolvedValue({});
+    indexSend.mockReset().mockResolvedValue({});
     wait.mockClear();
     callWiki.mockReset();
     wikiActor.mockClear();
@@ -148,6 +163,47 @@ describe('wiki bot run history', () => {
       );
       expect(fetchWiki).not.toHaveBeenCalled();
       expect(dynamoSend.mock.calls.map(([cmd]) => unpack(cmd.input.Item).length)).toStrictEqual([25, 25, 25, 25, 1]);
+    });
+
+    it('indexes a run once even when it writes multiple action batches', async () => {
+      await withRun(runId, () => {
+        const request = trackWrite(apiUrl, '?action=edit', 'post', new URLSearchParams(), wikiActor);
+        const revisionIds = Array.from({ length: 26 }, (_, i) => i + 1);
+        revisionIds.forEach((newrevid) => request?.recordResult({ edit: { newrevid } }));
+      }, { botName: 'Archive bot' });
+
+      expect(indexSend).toHaveBeenCalledTimes(1);
+
+      const [claim, listing] = indexSend.mock.calls[0][0].input.TransactItems;
+
+      expect(claim.Put).toMatchObject({
+        Item: { runId: indexPartition, action: { S: `id#${runId}` } },
+        ConditionExpression: 'attribute_not_exists(runId)',
+      });
+      expect(listing.Put.Item).toStrictEqual({
+        runId: indexPartition, action: { S: indexCursor }, botName: { S: 'Archive bot' },
+      });
+    });
+
+    it('does not add an index entry for a run with no recorded actions', async () => {
+      await withRun(runId, () => {});
+
+      expect(indexSend).not.toHaveBeenCalled();
+    });
+
+    it('keeps the first index entry when a run ID is reused', async () => {
+      indexSend.mockRejectedValueOnce(new IndexCanceled([{ Code: 'ConditionalCheckFailed' }]));
+
+      await expect(indexRun({ id: runId, startedAt: indexTime }, 'history')).resolves.toBeUndefined();
+    });
+
+    it.each([
+      new Error('Request failed'), new IndexCanceled(), new IndexCanceled([]),
+      new IndexCanceled([{ Code: 'ProvisionedThroughputExceeded' }]),
+    ])('reports an unsuccessful run indexing attempt (%s)', async (error) => {
+      indexSend.mockRejectedValueOnce(error);
+
+      await expect(indexRun({ id: runId, startedAt: indexTime }, 'history')).rejects.toBe(error);
     });
 
     it('shares a pending username lookup across concurrent runs using the same authenticated client', async () => {
@@ -521,6 +577,78 @@ describe('wiki bot run history', () => {
   });
 
   describe('run history viewer', () => {
+    it('queries the next index page in descending date order and renders links and names', async () => {
+      dynamoSend.mockResolvedValueOnce({
+        Items: [
+          { action: { S: `${indexCursor}-other` }, botName: { S: '<Archive>' } },
+          { action: { S: indexCursor } },
+        ],
+        LastEvaluatedKey: { action: { S: indexCursor } },
+      });
+      const page = await view(indexEvent);
+      await view({ ...indexEvent, queryStringParameters: { cursor: indexCursor } });
+
+      expect(dynamoSend.mock.calls[1][0].input).toMatchObject({
+        KeyConditionExpression: 'runId = :index AND begins_with(#action, :date)',
+        ExpressionAttributeValues: { ':index': indexPartition, ':date': { S: 'date#' } },
+        ExclusiveStartKey: { runId: indexPartition, action: { S: indexCursor } },
+        Limit: 25,
+        ScanIndexForward: false,
+      });
+      expect(page.body).toContain(`<a href="/run/${runId}-other">&lt;Archive&gt;</a>`);
+      expect(page.body).toContain(`<a href="/run/${runId}">ריצה ${runId}</a>`);
+      expect(page.body).toContain(`rel="next" href="?cursor=${encodeURIComponent(indexCursor)}"`);
+      expect(page.headers['content-security-policy']).toMatch(/script-src 'sha256-[^']+'; connect-src 'self'/);
+    });
+
+    it('loads the next index page when the link enters view and removes it on the last page', async () => {
+      dynamoSend.mockResolvedValueOnce({
+        Items: [{ action: { S: indexCursor } }], LastEvaluatedKey: { action: { S: indexCursor } },
+      }).mockResolvedValueOnce({ Items: [{ action: { S: `${indexCursor}-older` } }] });
+      const first = await view(indexEvent);
+      const older = await view(indexEvent);
+      const dom = new JSDOM(first.body, { url: 'https://runs.example/', runScripts: 'outside-only' });
+      const observer = Promise.withResolvers<(entries: { isIntersecting: boolean }[]) => Promise<void>>();
+      Object.assign(dom.window, {
+        IntersectionObserver: function observerConstructor(callback: Parameters<typeof observer.resolve>[0]) {
+          observer.resolve(callback);
+          return { observe: jest.fn(), unobserve: jest.fn() };
+        },
+        fetch: jest.fn(async () => new Response(older.body)),
+      });
+      const script = dom.window.document.scripts[0].text;
+
+      expect(script).toContain('IntersectionObserver');
+
+      dom.window.eval(script);
+      const handleIntersection = await observer.promise;
+      await handleIntersection([{ isIntersecting: true }]);
+      const links = [...dom.window.document.querySelectorAll('#run-list a')];
+      const moreRuns = dom.window.document.getElementById('more-runs');
+      dom.window.close();
+
+      expect(links.map((link) => link.getAttribute('href'))).toStrictEqual([`/run/${runId}`, `/run/${runId}-older`]);
+      expect(moreRuns).toBeNull();
+    });
+
+    it('handles an empty run index, an invalid cursor, and failed reads', async () => {
+      await expect(view(indexEvent)).resolves.toMatchObject({
+        statusCode: 200, body: expect.stringContaining('אין ריצות'),
+      });
+
+      const invalid = await view({ ...indexEvent, queryStringParameters: { cursor } });
+
+      expect(invalid.statusCode).toBe(400);
+
+      dynamoSend.mockRejectedValueOnce(new Error('Unavailable'));
+
+      await expect(view(indexEvent)).resolves.toMatchObject({ statusCode: 503 });
+
+      delete process.env.RUN_HISTORY_TABLE;
+
+      await expect(view(indexEvent)).resolves.toMatchObject({ statusCode: 503 });
+    });
+
     it('uses a limited DynamoDB query with an exact cursor', async () => {
       dynamoSend.mockResolvedValueOnce({
         Items: [{ action: { S: cursor } }], LastEvaluatedKey: { action: { S: cursor } },

@@ -1,13 +1,17 @@
 import { logger } from '../utilities/logger';
-import { historyBatchSize, storeActions, type RunWriteOptions } from './store';
+import {
+  historyBatchSize, indexRun, storeActions, type RunWriteOptions,
+} from './store';
 import type { ActionReference } from './wiki';
 
 type PendingAction = ActionReference | (() => Promise<ActionReference[]>);
 
 export default function createRunWriter(runId: string, table: string, options: RunWriteOptions) {
   const seen = new Set<string>();
+  const startedAt = new Date().toISOString();
   let pending: PendingAction[] = [];
   let writing = Promise.resolve();
+  let indexed = false;
   let failures = 0;
   let lastError: unknown;
 
@@ -32,6 +36,10 @@ export default function createRunWriter(runId: string, table: string, options: R
     const newActions = [...unique].filter(([key]) => !seen.has(key));
     await storeActions(runId, newActions.map(([, action]) => action), table, options);
     newActions.forEach(([key]) => seen.add(key));
+    if (!indexed && seen.size) {
+      await indexRun({ id: runId, startedAt, botName: options.botName }, table, options.signal);
+      indexed = true;
+    }
   }
 
   function enqueue() {
