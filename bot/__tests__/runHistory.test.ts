@@ -165,7 +165,8 @@ describe('wiki bot run history', () => {
       expect(dynamoSend.mock.calls.map(([cmd]) => unpack(cmd.input.Item).length)).toStrictEqual([25, 25, 25, 25, 1]);
     });
 
-    it('indexes a run once even when it writes multiple action batches', async () => {
+    it('indexes a run globally and for its bot once even when it writes multiple action batches', async () => {
+      process.env.AWS_LAMBDA_FUNCTION_NAME = 'Archive-function';
       await withRun(runId, () => {
         const request = trackWrite(apiUrl, '?action=edit', 'post', new URLSearchParams(), wikiActor);
         const revisionIds = Array.from({ length: 26 }, (_, i) => i + 1);
@@ -174,7 +175,7 @@ describe('wiki bot run history', () => {
 
       expect(indexSend).toHaveBeenCalledTimes(1);
 
-      const [claim, listing] = indexSend.mock.calls[0][0].input.TransactItems;
+      const [claim, listing, botRun, bot] = indexSend.mock.calls[0][0].input.TransactItems;
 
       expect(claim.Put).toMatchObject({
         Item: { runId: indexPartition, action: { S: `id#${runId}` } },
@@ -182,6 +183,12 @@ describe('wiki bot run history', () => {
       });
       expect(listing.Put.Item).toStrictEqual({
         runId: indexPartition, action: { S: indexCursor }, botName: { S: 'Archive bot' },
+      });
+      expect(botRun.Put.Item).toStrictEqual({
+        runId: { S: '!bot#archive-function' }, action: { S: indexCursor }, botName: { S: 'Archive bot' },
+      });
+      expect(bot.Put.Item).toStrictEqual({
+        runId: { S: '!bots' }, action: { S: 'archive-function' }, botName: { S: 'Archive bot' },
       });
     });
 
@@ -577,6 +584,67 @@ describe('wiki bot run history', () => {
   });
 
   describe('run history viewer', () => {
+    const botsEvent = { ...urlEvent, rawPath: '/bots' };
+    const botEvent = { ...urlEvent, rawPath: '/bots/kineret-level-function' };
+
+    it('lists bots by name and links to each permanent bot page', async () => {
+      dynamoSend.mockResolvedValueOnce({
+        Items: [
+          { action: { S: 'protect' }, botName: { S: 'הגנה' } },
+          { action: { S: 'archive' }, botName: { S: 'ארכוב & שיחות' } },
+        ],
+      });
+      const response = await view(botsEvent);
+      const dom = new JSDOM(response.body);
+      const links = [...dom.window.document.querySelectorAll('#bot-list a')]
+        .map((link) => [link.getAttribute('href'), link.textContent]);
+      dom.window.close();
+
+      expect(response.statusCode).toBe(200);
+      expect(links).toStrictEqual([['/bots/archive', 'ארכוב & שיחות'], ['/bots/protect', 'הגנה']]);
+      expect(dynamoSend.mock.calls[0][0].input.ExpressionAttributeValues).toStrictEqual({
+        ':directory': { S: '!bots' },
+      });
+    });
+
+    it('reads only the requested bot and uses its partition in the pagination cursor', async () => {
+      dynamoSend.mockResolvedValueOnce({
+        Items: [{ action: { S: indexCursor }, botName: { S: 'בוט כנרת' } }],
+        LastEvaluatedKey: { action: { S: indexCursor } },
+      });
+      const first = await view(botEvent);
+      const older = await view({ ...botEvent, queryStringParameters: { cursor: indexCursor } });
+
+      expect(first.body).toContain('<h1>בוט כנרת</h1>');
+      expect(first.body).toContain(`href="/run/${runId}"`);
+      expect(dynamoSend.mock.calls[1][0].input.ExclusiveStartKey).toStrictEqual({
+        runId: { S: '!bot#kineret-level-function' }, action: { S: indexCursor },
+      });
+      expect(older.body).toContain('אין ריצות להצגה');
+    });
+
+    it('handles an empty bot directory and unknown bot URLs', async () => {
+      const values = await Promise.all([
+        view({ ...botsEvent, rawPath: '/bots/' }),
+        view(botEvent),
+        view({ ...botEvent, rawPath: '/bots/<invalid>' }),
+      ]);
+
+      expect(values.map((value) => value.statusCode)).toStrictEqual([200, 404, 404]);
+      expect(values[0].body).toContain('אין בוטים להצגה');
+      expect(dynamoSend).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports failures to load the bot directory', async () => {
+      dynamoSend.mockRejectedValueOnce(new Error('Unavailable'));
+
+      await expect(view(botsEvent)).resolves.toMatchObject({ statusCode: 503 });
+
+      delete process.env.RUN_HISTORY_TABLE;
+
+      await expect(view(botsEvent)).resolves.toMatchObject({ statusCode: 503 });
+    });
+
     it('redirects the old index URL and preserves its pagination cursor', async () => {
       const root = { ...indexEvent, rawPath: '/' };
 
