@@ -1,5 +1,5 @@
 import WikiApi, { IWikiApi } from '../wiki/WikiApi';
-import { runIdFromEvent, withRun } from '../runHistory/identity';
+import { currentRun, runIdFromEvent, withRun } from '../runHistory/identity';
 import { getLocalTimeAndDate } from '../utilities';
 import shabathProtectorDecorator from './shabathProtector';
 import { BotLoggerContext, loggerAsyncLocalStorage } from '../utilities/logger';
@@ -110,29 +110,22 @@ export default function botLoggerDecorator<T>(
       const api = options.wikiApi ?? WikiApi();
       await api.login();
 
-      try {
-        const remainingMs = args[1]?.getRemainingTimeInMillis?.();
-        const result = await withRun(runIdFromEvent(args[0]), () => cb(...args), remainingMs);
+      const remainingMs = args[1]?.getRemainingTimeInMillis?.();
+      return withRun(runIdFromEvent(args[0]), async () => {
         try {
-          await writeLogsToWiki(api, context);
-        } catch (logError) {
-          console.error('Failed to write logs to wiki:', logError);
+          return await cb(...args);
+        } catch (error) {
+          context.thrownError = error instanceof Error ? error : new Error(String(error));
+          throw error;
+        } finally {
+          await currentRun()?.writer?.flush();
+          try {
+            await writeLogsToWiki(api, context);
+          } catch (logError) {
+            console.error('Failed to write logs to wiki:', logError);
+          }
         }
-
-        return result;
-      } catch (error) {
-        if (error instanceof Error) {
-          context.thrownError = error;
-        } else {
-          context.thrownError = new Error(String(error));
-        }
-        try {
-          await writeLogsToWiki(api, context);
-        } catch (logError) {
-          console.error('Failed to write logs to wiki:', logError);
-        }
-        throw error;
-      }
+      }, { remainingMs, botName: options.botName });
     });
   });
 

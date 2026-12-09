@@ -53,7 +53,11 @@ export async function publicWikiQuery(
 
 type ActionMatch = { runId: string } | { summary: string; titles: string[] };
 
-function matchingEntries(entries: WikiEntry[], match: ActionMatch) {
+function entryId(kind: ActionReference['kind'], entry: WikiEntry) {
+  return kind === 'log' ? entry.logid : entry.revid;
+}
+
+function matchingEntries<T extends WikiEntry>(entries: T[], match: ActionMatch) {
   if ('runId' in match) return entries.filter((entry) => summaryRunId(entry.comment) === match.runId);
   const matching = entries.filter((entry) => entry.comment === match.summary);
   const byTitle = Map.groupBy(matching, (entry) => entry.title);
@@ -89,18 +93,21 @@ export async function findRunActions(lookup: {
     ...(logType && { letype: logType }),
   };
   for (const delay of [0, 1_000]) {
-    const entries: WikiEntry[] = [];
+    const entries: (WikiEntry & { id: number })[] = [];
     if (delay) await setTimeout(delay, undefined, { signal });
     let continuation: Record<string, string> | undefined;
     do {
       const result = await publicWikiQuery(wiki, { ...params, ...continuation }, signal);
-      entries.push(...(result.query?.[list] ?? []).filter((entry) => entry.revid || entry.logid));
+      entries.push(...(result.query?.[list] ?? []).flatMap((entry) => {
+        const id = entryId(kind, entry);
+        return id ? [{ ...entry, id }] : [];
+      }));
       continuation = result.continue;
     } while (continuation);
     const matched = matchingEntries(entries, match);
     if (matched.length) {
-      return matched.map(({ revid, logid, timestamp }) => ({
-        wiki, kind, id: Number(revid ?? logid), timestamp,
+      return matched.map(({ id, timestamp }) => ({
+        wiki, kind, id, timestamp,
       }));
     }
   }
@@ -124,7 +131,7 @@ async function publicActionsForGroup(group: ActionReference[]): Promise<PublicAc
       (revisions ?? []).map((revision) => ({ ...revision, title }))
     ))
     : (result.query?.logevents ?? []);
-  const byId = new Map(entries.map((entry) => [entry.revid ?? entry.logid, entry]));
+  const byId = new Map(entries.map((entry) => [entryId(kind, entry), entry]));
   return group.flatMap((action): PublicAction[] => {
     const entry = byId.get(action.id);
     if (!entry?.title || entry.comment === undefined || entry.commenthidden) return [];

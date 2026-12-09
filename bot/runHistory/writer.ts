@@ -1,10 +1,10 @@
 import { logger } from '../utilities/logger';
-import { historyBatchSize, storeActions } from './store';
+import { historyBatchSize, storeActions, type RunWriteOptions } from './store';
 import type { ActionReference } from './wiki';
 
 type PendingAction = ActionReference | (() => Promise<ActionReference[]>);
 
-export default function createRunWriter(runId: string, table: string, signal?: AbortSignal) {
+export default function createRunWriter(runId: string, table: string, options: RunWriteOptions) {
   const seen = new Set<string>();
   let pending: PendingAction[] = [];
   let writing = Promise.resolve();
@@ -17,7 +17,7 @@ export default function createRunWriter(runId: string, table: string, signal?: A
   }
 
   async function writeBatch(batch: PendingAction[]) {
-    signal?.throwIfAborted();
+    options.signal?.throwIfAborted();
     const actions: ActionReference[] = [];
     for (const entry of batch) {
       try {
@@ -30,7 +30,7 @@ export default function createRunWriter(runId: string, table: string, signal?: A
 
     const unique = new Map(actions.map((action) => [`${action.wiki}#${action.kind}#${action.id}`, action]));
     const newActions = [...unique].filter(([key]) => !seen.has(key));
-    await storeActions(runId, newActions.map(([, action]) => action), table, signal);
+    await storeActions(runId, newActions.map(([, action]) => action), table, options);
     newActions.forEach(([key]) => seen.add(key));
   }
 
@@ -48,7 +48,10 @@ export default function createRunWriter(runId: string, table: string, signal?: A
   async function flush() {
     if (pending.length) enqueue();
     await writing;
-    if (failures) logger.logWarning(`Run history ${runId}: ${failures} lookup or write failures (${lastError})`);
+    if (failures) {
+      logger.logWarning(`Run history ${runId}: ${failures} lookup or write failures (${lastError})`);
+      failures = 0;
+    }
   }
 
   return { add, flush };

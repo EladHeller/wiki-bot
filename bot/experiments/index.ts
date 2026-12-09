@@ -19,4 +19,4 @@ await withRun(values['run-id'], async (runId) => {
   const api = WikiApi();
   await api.login();
   await main(api);
-});
+}, { botName: 'הרצה מקומית' });

@@ -40,6 +40,7 @@ const { isActionCursor, loadActions, storeActions } = await import('../runHistor
 const { main: view } = await import('../runHistory/view');
 const { default: BaseWikiApi } = await import('../wiki/BaseWikiApi');
 const { default: WikiApi } = await import('../wiki/WikiApi');
+const { default: botLoggerDecorator } = await import('../decorators/botLoggerDecorator');
 
 const runId = 'repair-123';
 const site = 'he.wikipedia.org';
@@ -281,6 +282,57 @@ describe('wiki bot run history', () => {
       expect(unpack(dynamoSend.mock.calls[0][0].input.Item)).toStrictEqual([cursor]);
     });
 
+    const callbackError = new Error('Bot failed');
+    const logCases = [
+      {
+        tool: '', finish: () => 'done', outcome: 'done', summary: 'לוג ריצה: Test',
+      },
+      {
+        tool: 'sapper-runs', finish: () => Promise.reject(callbackError), outcome: callbackError, summary: `${marker} לוג ריצה: Test`,
+      },
+    ];
+
+    it.each(logCases)('indexes the diagnostic edit in the same run with tool="$tool"', async ({
+      tool, finish, outcome, summary,
+    }) => {
+      process.env.RUN_HISTORY_TOOL_NAME = tool;
+      callWiki
+        .mockResolvedValueOnce({ data: { edit: { newrevid: edit.id, newtimestamp: time } } })
+        .mockResolvedValueOnce({ data: { query: { pages: { 1: { revisions: [{ revid: 90 }] } } } } })
+        .mockResolvedValueOnce({ data: { edit: { newrevid: 91, newtimestamp: time } } });
+      const api = WikiApi(BaseWikiApi({ baseUrl: apiUrl, userName: 'Bot', password: 'not-a-real-password' }));
+      const run = botLoggerDecorator(async () => {
+        await api.edit('Page', 'Change', 'Content', 1);
+        logger.logInfo('Run diagnostics');
+        return finish();
+      }, { botName: 'Test', wikiApi: api });
+
+      await expect(run({ runId }).catch((error) => error)).resolves.toBe(outcome);
+
+      const [diagnostic] = callWiki.mock.calls[2];
+      const items = dynamoSend.mock.calls.map(([put]) => put.input.Item);
+
+      expect(diagnostic.data.get('summary')).toBe(summary);
+      expect(items.map((item) => [item.runId.S, item.botName.S])).toStrictEqual([[runId, 'Test'], [runId, 'Test']]);
+      expect(items.flatMap(unpack)).toStrictEqual([cursor, `${time}#${site}#edit#91`]);
+    });
+
+    it('includes a history write warning in the diagnostic edit once', async () => {
+      const warning = jest.spyOn(logger, 'logWarning');
+      dynamoSend.mockRejectedValueOnce(new Error('table unavailable'));
+      callWiki
+        .mockResolvedValueOnce({ data: { edit: { newrevid: edit.id, newtimestamp: time } } })
+        .mockResolvedValueOnce({ data: { query: { pages: { 1: { revisions: [{ revid: 90 }] } } } } })
+        .mockResolvedValueOnce({ data: { edit: { newrevid: 91, newtimestamp: time } } });
+      const api = WikiApi(BaseWikiApi({ baseUrl: apiUrl, userName: 'Bot', password: 'not-a-real-password' }));
+      const run = botLoggerDecorator(() => api.edit('Page', 'Change', 'Content', 1), { botName: 'Test', wikiApi: api });
+      await run({ runId });
+
+      expect(callWiki.mock.calls[2][0].data.get('text')).toContain('table unavailable');
+      expect(warning).toHaveBeenCalledTimes(1);
+      expect(unpack(dynamoSend.mock.calls[1][0].input.Item)).toStrictEqual([`${time}#${site}#edit#91`]);
+    });
+
     it('reports a failed history write without replacing the bot result', async () => {
       const warning = jest.spyOn(logger, 'logWarning').mockImplementation(() => {});
       dynamoSend.mockRejectedValueOnce(new Error('table unavailable'));
@@ -319,7 +371,10 @@ describe('wiki bot run history', () => {
         .mockResolvedValueOnce(json({
           query: {
             logevents: [
-              { logid: log.id, timestamp: time, comment: plainMarker }, { timestamp: time, comment: marker },
+              {
+                logid: log.id, revid: edit.id, timestamp: time, comment: plainMarker,
+              },
+              { revid: 82, timestamp: time, comment: marker },
             ],
           },
         }));
@@ -350,7 +405,7 @@ describe('wiki bot run history', () => {
         expect(reply?.params.get('summary')).toBe(`${marker} Reply`);
 
         reply?.recordResult({ discussiontoolsedit: {} });
-      }, 10_000);
+      }, { remainingMs: 10_000 });
 
       expect(unpack(dynamoSend.mock.calls[0][0].input.Item)).toStrictEqual([cursor]);
     });
@@ -367,7 +422,7 @@ describe('wiki bot run history', () => {
               logid: 2, title: 'Test page', timestamp: time, comment: 'An unrelated reason',
             },
             {
-              logid: log.id, title: 'Test page', timestamp: time, comment: 'Protect',
+              logid: log.id, revid: edit.id, title: 'Test page', timestamp: time, comment: 'Protect',
             },
           ],
         },
@@ -471,7 +526,9 @@ describe('wiki bot run history', () => {
         Items: [{ action: { S: cursor } }], LastEvaluatedKey: { action: { S: cursor } },
       });
 
-      await expect(loadActions(runId, cursor, 'history')).resolves.toStrictEqual({ actions: [edit], next: cursor });
+      await expect(loadActions(runId, cursor, 'history')).resolves.toStrictEqual({
+        actions: [edit], botName: undefined, next: cursor,
+      });
       expect(dynamoSend.mock.calls[0][0].input).toMatchObject({
         KeyConditionExpression: 'runId = :run',
         ExclusiveStartKey: { runId: { S: runId }, action: { S: cursor } },
@@ -547,10 +604,10 @@ describe('wiki bot run history', () => {
       await expect(visibleActions([edit, log])).resolves.toStrictEqual([]);
     });
 
-    it('renders escaped titles, edit and log permalinks, and pagination', async () => {
+    it('renders the bot name, escaped titles, edit and log permalinks, and pagination', async () => {
       const logKey = `${time}#${site}#log#13`;
       dynamoSend.mockResolvedValueOnce({
-        Items: [{ action: { S: cursor } }, { action: { S: logKey } }],
+        Items: [{ action: { S: cursor }, botName: { S: 'בוט ארכוב & שיחות' } }, { action: { S: logKey } }],
         LastEvaluatedKey: { action: { S: logKey } },
       });
       fetchWiki
@@ -564,7 +621,7 @@ describe('wiki bot run history', () => {
         .mockResolvedValueOnce(json({
           query: {
             logevents: [{
-              logid: 13, title: 'Target title', action: 'delete', comment: marker,
+              logid: 13, revid: 100, title: 'Target title', action: 'delete', comment: marker,
             }],
           },
         }));
@@ -575,12 +632,14 @@ describe('wiki bot run history', () => {
       const parts = [
         'Special:Diff/81',
         'Special:Redirect/logid/13',
+        `<h1>בוט ארכוב &amp; שיחות · ריצה ${runId}</h1>`,
         '&lt;a href=&quot;unsafe&quot;&gt;&#39;&amp;&lt;/a&gt;',
         `href="/run/${runId}"`,
         `?cursor=${encodeURIComponent(logKey)}`,
       ];
 
       expect(parts.filter((part) => !res.body.includes(part))).toHaveLength(0);
+      expect(new URL(String(fetchWiki.mock.calls[1][0])).searchParams.get('leids')).toBe('13');
     });
 
     it('rejects invalid paths, cursors and methods before querying DynamoDB', async () => {

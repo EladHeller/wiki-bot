@@ -36,7 +36,7 @@ function page(statusCode: number, heading: string, content: string) {
     body: `<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${heading} · Sapper-bot</title>
 <style>
 :root{color-scheme:light dark;font:100%/1.6 system-ui,sans-serif}
-body{margin:0}main{max-width:54rem;margin:auto;padding:2rem 1rem}h1{font-size:1.65rem;margin-top:0}
+body{margin:0}main{max-width:54rem;margin:auto;padding:2rem 1rem}h1{font-size:1.65rem;margin-top:0;overflow-wrap:anywhere}
 ul{padding:0;list-style:none}li{display:grid;grid-template-columns:7rem 1fr;gap:.15rem 1rem;padding:.7rem 0;border-block-end:1px solid GrayText}
 li small{grid-column:2}a{overflow-wrap:anywhere}nav{display:flex;gap:1.25rem;margin-block-start:1.25rem}
 </style><main><h1>${heading}</h1>${content}</main></html>`,
@@ -61,14 +61,15 @@ export async function main(event: {
   const tableName = process.env.RUN_HISTORY_TABLE;
   try {
     if (!tableName) throw new Error('Missing RUN_HISTORY_TABLE');
-    const { actions, next } = await loadActions(runId, cursor, tableName);
+    const { actions, botName, next } = await loadActions(runId, cursor, tableName);
     const visible = await visibleActions(actions);
     const content = visible.length
       ? `<ul>${visible.map(listItem).join('')}</ul>`
       : '<p>אין פעולות זמינות בעמוד הזה. פעולות עשויות להופיע בהמשך הריצה.</p>';
     const previousLink = cursor ? `<a href="/run/${runId}">לראש הרשימה</a>` : '';
     const nextLink = next ? `<a href="?cursor=${encodeURIComponent(next)}">עוד פעולות</a>` : '';
-    return page(200, heading, `${content}<nav>${previousLink}${nextLink}</nav>`);
+    const title = botName ? `${escapeHtml(botName)} · ${heading}` : heading;
+    return page(200, title, `${content}<nav>${previousLink}${nextLink}</nav>`);
   } catch (error) {
     logger.logError(error);
     return page(503, heading, '<p>רשימת הפעולות אינה זמינה כרגע. נסו לטעון את הדף שוב בהמשך.</p>');
