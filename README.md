@@ -119,6 +119,8 @@ Set `AWS_ROLE_ARN` as a GitHub Actions variable on the `production` environment.
 The production stack in `us-east-1` serves the index at `https://wikibot.eladheller.com/runs` and
 individual runs at `/run/<runId>`. Both the custom hostname and the original `RunHistoryUrl` Lambda
 endpoint support these paths. The old index path `/` redirects to `/runs`, retaining the pagination cursor.
+The bot directory is served at `/bots`. Each bot's recorded runs have a permanent link at `/bots/<function-name>`
+using the lowercase Lambda function name. The directory lists bots with recorded activity.
 The index lists the newest runs first and loads older pages as the reader scrolls.
 
 The deploy workflow discovers the existing public `eladheller.com` Route 53 zone and provisions the

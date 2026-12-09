@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
+import isBotId from '../runHistory/botId';
 import { isRunId } from '../runHistory/identity';
 import {
-  isActionCursor, loadActions, loadRunIndex, type RunIndexEntry,
+  isActionCursor, loadActions, loadBotDirectory, loadRunIndex, type RunIndexEntry,
 } from '../runHistory/store';
 import { PublicAction, visibleActions } from '../runHistory/wiki';
 import { logger } from '../utilities/logger';
@@ -85,27 +86,52 @@ body{margin:0}main{max-width:54rem;margin:auto;padding:2rem 1rem}h1{font-size:1.
 ul{padding:0;list-style:none}li{display:grid;grid-template-columns:7rem 1fr;gap:.15rem 1rem;padding:.7rem 0;border-block-end:1px solid GrayText}
 li small{grid-column:2}a{overflow-wrap:anywhere}nav{display:flex;gap:1.25rem;margin-block-start:1.25rem}
 #run-list li{grid-template-columns:minmax(0,1fr) auto}#run-list time{font-size:.9rem}
+#bot-list li{display:block}
 </style><main><h1>${heading}</h1>${content}</main>${infiniteScroll ? `<script>${indexScript}</script>` : ''}</html>`,
   };
 }
 
-async function showRunIndex(cursor: string | undefined) {
+const botListLink = '<nav><a href="/bots">כל הבוטים</a></nav>';
+
+async function showRunIndex(cursor: string | undefined, botId?: string) {
   if (cursor !== undefined && !isRunId(indexCursorPattern.exec(cursor)?.[1])) {
     return page(400, 'קישור דפדוף שגוי', '');
   }
-  const heading = 'ריצות בוטים';
+  const heading = botId ? 'ריצות הבוט' : 'ריצות בוטים';
   try {
     const tableName = process.env.RUN_HISTORY_TABLE;
     if (!tableName) throw new Error('Missing RUN_HISTORY_TABLE');
-    const { runs, next } = await loadRunIndex(cursor, tableName);
+    const { runs, next } = await loadRunIndex(cursor, tableName, botId);
+    const botName = runs[0]?.botName;
+    if (botId && !cursor && !runs.length) return page(404, 'הבוט לא נמצא', botListLink);
+    const title = botId && botName ? escapeHtml(botName) : heading;
     const empty = runs.length ? '' : '<p>אין ריצות להצגה.</p>';
     const nextLink = next
       ? `<nav><a id="more-runs" rel="next" href="?cursor=${encodeURIComponent(next)}">ריצות קודמות</a></nav>` : '';
-    const content = `<ul id="run-list">${runs.map(runListItem).join('')}</ul>${empty}<p id="run-index-status" role="status"></p>${nextLink}`;
-    return page(200, heading, content, Boolean(next));
+    const items = runs.map((run) => runListItem(botId ? { ...run, botName: undefined } : run));
+    const content = `${botListLink}<ul id="run-list">${items.join('')}</ul>${empty}<p id="run-index-status" role="status"></p>${nextLink}`;
+    return page(200, title, content, Boolean(next));
   } catch (error) {
     logger.logError(error);
     return page(503, heading, '<p>רשימת הריצות אינה זמינה כרגע. נסו לטעון את הדף שוב בהמשך.</p>');
+  }
+}
+
+async function showBotDirectory() {
+  const heading = 'כל הבוטים';
+  const navigation = '<nav><a href="/runs">ריצות אחרונות</a></nav>';
+  try {
+    const tableName = process.env.RUN_HISTORY_TABLE;
+    if (!tableName) throw new Error('Missing RUN_HISTORY_TABLE');
+    const bots = await loadBotDirectory(tableName);
+    const items = bots.map(({ id, botName }) => (
+      `<li><a href="/bots/${encodeURIComponent(id)}">${escapeHtml(botName)}</a></li>`
+    ));
+    const content = items.length ? `<ul id="bot-list">${items.join('')}</ul>` : '<p>אין בוטים להצגה.</p>';
+    return page(200, heading, `${navigation}${content}`);
+  } catch (error) {
+    logger.logError(error);
+    return page(503, heading, `${navigation}<p>רשימת הבוטים אינה זמינה כרגע.</p>`);
   }
 }
 
@@ -125,6 +151,9 @@ export async function main(event: {
     return { statusCode: 302, headers: { location, 'cache-control': 'no-store' }, body: '' };
   }
   if (event.rawPath === '/runs' || event.rawPath === '/runs/') return showRunIndex(cursor);
+  if (event.rawPath === '/bots' || event.rawPath === '/bots/') return showBotDirectory();
+  const bot = /^\/bots\/([^/]+)\/?$/.exec(event.rawPath ?? '');
+  if (bot) return isBotId(bot[1]) ? showRunIndex(cursor, bot[1]) : page(404, 'הבוט לא נמצא', botListLink);
   const runId = /^\/run\/([^/]+)\/?$/.exec(event.rawPath ?? '')?.[1];
   if (!isRunId(runId)) return page(404, 'הריצה לא נמצאה', '<p>פתחו את קישור הריצה מתוך תקציר העריכה.</p>');
   if (cursor !== undefined && !isActionCursor(cursor)) return page(400, 'קישור דפדוף שגוי', '');

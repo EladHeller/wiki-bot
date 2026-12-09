@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import isBotId from './botId';
 import createRunWriter from './writer';
 
 const runIdPart = '[a-zA-Z0-9][a-zA-Z0-9-]{0,63}';
@@ -48,7 +49,9 @@ export async function withRun<T>(
   const table = process.env.RUN_HISTORY_TABLE;
   const signal = existing?.signal ?? (table && remainingMs !== undefined
     ? AbortSignal.timeout(Math.max(0, remainingMs - 1_000)) : undefined);
-  const writer = table ? createRunWriter(id, table, { signal, botName }) : undefined;
+  const functionName = process.env.AWS_LAMBDA_FUNCTION_NAME?.toLowerCase();
+  const botId = botName && isBotId(functionName) ? functionName : undefined;
+  const writer = table ? createRunWriter(id, table, { signal, botName, botId }) : undefined;
   return runs.run({ id, signal, writer }, async () => {
     try {
       return await callback(id);
