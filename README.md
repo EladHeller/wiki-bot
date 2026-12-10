@@ -132,14 +132,15 @@ To make run pages reachable from MediaWiki edit summaries, create one Toolforge
 tool and run its [shared HTTP redirect container](https://wikitech.wikimedia.org/wiki/Tool:Containers#Redirect_container).
 Set `REDIRECT_HOST` to the hostname of `RunHistoryUrl` (or a public AWS domain in front of it).
 The default redirect path preserves `/run/<runId>`. Once the redirect is ready, set the GitHub repository variable
-`WIKI_RUN_HISTORY_TOOL_NAME` to the Toolforge tool name and deploy. Until then, summaries and log reasons are
-unchanged, and indexed runs can be opened directly from `RunHistoryUrl` with their run ID.
+`WIKI_RUN_HISTORY_TOOL_NAME` to the Toolforge tool name and deploy. The bot appends a run details link to edit
+summaries and log reasons when the tool name is configured. Indexed runs can also be opened directly from
+`RunHistoryUrl` with their run ID.
 
 Scheduled invocations get a random run ID. Set `runId` in a manual Lambda event to choose the ID, or run
 `npm run dev -- --run-id=example-run` locally. Supplied IDs may use ASCII letters, digits and hyphens. The same supplied ID intentionally groups activities together.
 To index local writes, set `RUN_HISTORY_TABLE=wiki-bot-run-history` and
 `RUN_HISTORY_REGION` in `.env` and use AWS credentials allowed to put items in that table. Set
-`RUN_HISTORY_TOOL_NAME` to make those IDs clickable.
+`RUN_HISTORY_TOOL_NAME` to include the run details link in summaries and log reasons.
 
 The deployment creates a DynamoDB Standard table with fixed provisioned capacity of 8 RCUs and 20 WCUs.
 Each run writes completed actions directly to DynamoDB in batches of up to 25 references per item. Full
@@ -150,6 +151,6 @@ History failures are logged without failing the bot. An interrupted invocation c
 The writer adds a run to the index after storing its first action batch. Reusing a run ID preserves its original
 index entry. Listing runs queries the same table in date order.
 
-Run pages show the bot name when available and up to 50 actions per page, including edits to the bot's diagnostic
-log. The viewer checks the wiki's public API for current visibility. Purges and dry runs do not add history entries
-on their own.
+Run pages link to the global index and, when the bot can be identified, to its own run page. They show up to
+50 actions per page, including edits to the bot's diagnostic log. The viewer checks the wiki's public API
+for current visibility. Purges and dry runs do not add history entries on their own.

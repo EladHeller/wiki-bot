@@ -78,6 +78,20 @@ export async function loadActions(runId: string, cursor: string | undefined, tab
   return { actions, botName, next: result.LastEvaluatedKey?.action.S };
 }
 
+const runIndexKey = (id: string) => ({ S: `id#${id}` });
+
+export async function loadRunBot(runId: string, tableName: string) {
+  const result = await dynamo.send(new QueryCommand({
+    TableName: tableName,
+    KeyConditionExpression: 'runId = :index AND #action = :id',
+    ExpressionAttributeNames: { '#action': 'action' },
+    ExpressionAttributeValues: { ':index': indexPartition, ':id': runIndexKey(runId) },
+    Limit: 1,
+  }));
+  const item = result.Items?.[0];
+  return { botId: item?.botId?.S, botName: item?.botName?.S };
+}
+
 export async function indexRun(run: RunIndexEntry, tableName: string, signal?: AbortSignal) {
   const {
     id, startedAt, botName, botId,
@@ -97,7 +111,12 @@ export async function indexRun(run: RunIndexEntry, tableName: string, signal?: A
         {
           Put: {
             TableName: tableName,
-            Item: { runId: indexPartition, action: { S: `id#${id}` } },
+            Item: {
+              runId: indexPartition,
+              action: runIndexKey(id),
+              ...(botName && { botName: { S: botName } }),
+              ...(botId && { botId: { S: botId } }),
+            },
             ConditionExpression: 'attribute_not_exists(runId)',
           },
         },

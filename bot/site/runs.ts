@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import isBotId from '../runHistory/botId';
 import { isRunId } from '../runHistory/identity';
 import {
-  isActionCursor, loadActions, loadBotDirectory, loadRunIndex, type RunIndexEntry,
+  isActionCursor, loadActions, loadBotDirectory, loadRunBot, loadRunIndex, type RunIndexEntry,
 } from '../runHistory/store';
 import { PublicAction, visibleActions } from '../runHistory/wiki';
 import { logger } from '../utilities/logger';
@@ -84,7 +84,7 @@ function page(statusCode: number, heading: string, content: string, infiniteScro
 :root{color-scheme:light dark;font:100%/1.6 system-ui,sans-serif}
 body{margin:0}main{max-width:54rem;margin:auto;padding:2rem 1rem}h1{font-size:1.65rem;margin-top:0;overflow-wrap:anywhere}
 ul{padding:0;list-style:none}li{display:grid;grid-template-columns:7rem 1fr;gap:.15rem 1rem;padding:.7rem 0;border-block-end:1px solid GrayText}
-li small{grid-column:2}a{overflow-wrap:anywhere}nav{display:flex;gap:1.25rem;margin-block-start:1.25rem}
+li small{grid-column:2}a{overflow-wrap:anywhere}nav{display:flex;flex-wrap:wrap;gap:.5rem 1.25rem;margin-block-start:1.25rem}
 #run-list li{grid-template-columns:minmax(0,1fr) auto}#run-list time{font-size:.9rem}
 #bot-list li{display:block}
 </style><main><h1>${heading}</h1>${content}</main>${infiniteScroll ? `<script>${indexScript}</script>` : ''}</html>`,
@@ -135,6 +135,18 @@ async function showBotDirectory() {
   }
 }
 
+async function resolveRunBot(runId: string, actionBotName: string | undefined, tableName: string) {
+  try {
+    const { botId, botName = actionBotName } = await loadRunBot(runId, tableName);
+    if (isBotId(botId) || !botName) return { botId, botName };
+    const matches = (await loadBotDirectory(tableName)).filter((bot) => bot.botName === botName && isBotId(bot.id));
+    return { botId: matches.length === 1 ? matches[0].id : undefined, botName };
+  } catch (error) {
+    logger.logWarning(`Could not look up the bot for run history: ${error}`);
+    return { botName: actionBotName };
+  }
+}
+
 // eslint-disable-next-line import/prefer-default-export
 export async function main(event: {
   rawPath?: string;
@@ -161,15 +173,20 @@ export async function main(event: {
   const tableName = process.env.RUN_HISTORY_TABLE;
   try {
     if (!tableName) throw new Error('Missing RUN_HISTORY_TABLE');
-    const { actions, botName, next } = await loadActions(runId, cursor, tableName);
-    const visible = await visibleActions(actions);
+    const { actions, botName: actionBotName, next } = await loadActions(runId, cursor, tableName);
+    const [visible, { botId, botName }] = await Promise.all([
+      visibleActions(actions), resolveRunBot(runId, actionBotName, tableName),
+    ]);
     const content = visible.length
       ? `<ul>${visible.map(listItem).join('')}</ul>`
       : '<p>אין פעולות זמינות בעמוד הזה. פעולות עשויות להופיע בהמשך הריצה.</p>';
+    const botLink = isBotId(botId) ? `<a href="/bots/${encodeURIComponent(botId)}">ריצות הבוט</a>` : '';
+    const navigation = `<nav>${botLink}<a href="/runs">כל הריצות</a></nav>`;
     const previousLink = cursor ? `<a href="/run/${runId}">לראש הרשימה</a>` : '';
     const nextLink = next ? `<a href="?cursor=${encodeURIComponent(next)}">עוד פעולות</a>` : '';
+    const pagination = previousLink || nextLink ? `<nav>${previousLink}${nextLink}</nav>` : '';
     const title = botName ? `${escapeHtml(botName)} · ${heading}` : heading;
-    return page(200, title, `${content}<nav><a href="/runs">כל הריצות</a>${previousLink}${nextLink}</nav>`);
+    return page(200, title, `${navigation}${content}${pagination}`);
   } catch (error) {
     logger.logError(error);
     return page(503, heading, '<p>רשימת הפעולות אינה זמינה כרגע. נסו לטעון את הדף שוב בהמשך.</p>');

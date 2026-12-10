@@ -9,8 +9,13 @@ const runIdPattern = new RegExp(`^${runIdPart}$`);
 const toolNamePattern = new RegExp(`^${toolNamePart}$`);
 const projects = 'wikipedia|wiktionary|wikisource|wikibooks|wikinews|wikivoyage|wikiquote|wikiversity|wikimedia';
 const wikiHostPattern = new RegExp(`^(?:[a-z0-9-]+\\.(?:${projects})|www\\.wikidata)\\.org$`);
-const markerPattern = new RegExp(
-  `\\[\\[:toolforge:${toolNamePart}/run/(${runIdPart})\\|ריצה \\1\\]\\]|(?<!\\[)\\[ריצה (${runIdPart})\\](?!\\])`,
+const markerLabel = 'פרטי הריצה';
+const markerSeparator = ' · ';
+const summaryLimit = 500;
+const markerTarget = `\\[\\[:toolforge:${toolNamePart}/run/(${runIdPart})\\|`;
+const markerSuffix = new RegExp(`(?:^|${markerSeparator})${markerTarget}${markerLabel}\\]\\]$`);
+const legacyMarker = new RegExp(
+  `(?:${markerTarget}ריצה \\1\\]\\]|(?<!\\[)\\[ריצה (${runIdPart})\\](?!\\])) ?`,
 );
 
 type WikiRun = {
@@ -63,20 +68,19 @@ export async function withRun<T>(
 
 export function addRunMarker(summary: string, id: string, tool: string): string {
   if (!toolNamePattern.test(tool)) throw new Error('Invalid RUN_HISTORY_TOOL_NAME');
-  const label = `ריצה ${id}`;
-  const stamp = `[[:toolforge:${tool}/run/${id}|${label}]]`;
+  const stamp = `[[:toolforge:${tool}/run/${id}|${markerLabel}]]`;
   const section = /^\/\*.*?\*\/\s*/u.exec(summary)?.[0] ?? '';
-  const prefix = [...section].length + stamp.length < 500 ? section : '';
-  const available = 500 - [...prefix].length - stamp.length - 1;
-  const text = [...summary.slice(section.length)].slice(0, Math.max(0, available)).join('');
-  return `${prefix}${stamp}${text ? ` ${text}` : ''}`;
+  const available = summaryLimit - stamp.length - markerSeparator.length;
+  const original = [...section].length <= available ? summary : summary.slice(section.length);
+  const text = [...original].slice(0, available).join('');
+  return text ? `${text}${markerSeparator}${stamp}` : stamp;
 }
 
 export function summaryRunId(summary: string | undefined): string | undefined {
-  const marker = summary?.match(markerPattern);
+  const marker = summary?.match(markerSuffix) ?? summary?.match(legacyMarker);
   return marker?.[1] ?? marker?.[2];
 }
 
 export function withoutRunMarker(summary: string): string {
-  return summary.replace(new RegExp(`(?:${markerPattern.source}) ?`), '');
+  return summary.replace(markerSuffix.test(summary) ? markerSuffix : legacyMarker, '');
 }
