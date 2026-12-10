@@ -8,6 +8,7 @@ import { logger } from '../utilities/logger';
 const callWiki = jest.fn<(request: any) => Promise<any>>();
 const dynamoSend = jest.fn<(command: { input: any }) => Promise<any>>();
 const indexSend = jest.fn<(command: { input: any }) => Promise<any>>();
+const runBotSend = jest.fn<(command: { input: any }) => Promise<any>>();
 const wait = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
 
 function TestCommand(input: any) {
@@ -22,7 +23,11 @@ class IndexCanceled extends Error {
 
 jest.unstable_mockModule('@aws-sdk/client-dynamodb', () => ({
   DynamoDBClient: jest.fn(() => ({
-    send: (c: ReturnType<typeof TestCommand>) => (c.input.TransactItems ? indexSend(c) : dynamoSend(c)),
+    send: (c: ReturnType<typeof TestCommand>) => {
+      if (c.input.TransactItems) return indexSend(c);
+      if (c.input.ExpressionAttributeValues?.[':id']) return runBotSend(c);
+      return dynamoSend(c);
+    },
   })),
   QueryCommand: TestCommand,
   PutItemCommand: TestCommand,
@@ -57,7 +62,8 @@ const site = 'he.wikipedia.org';
 const apiUrl = `https://${site}/w/api.php`;
 const time = '2026-12-08T09:10:00Z';
 const minute = Date.parse(time);
-const marker = `[[:toolforge:sapper-runs/run/${runId}|ריצה ${runId}]]`;
+const marker = `[[:toolforge:sapper-runs/run/${runId}|פרטי הריצה]]`;
+const legacyMarker = `[[:toolforge:sapper-runs/run/${runId}|ריצה ${runId}]]`;
 const plainMarker = `[ריצה ${runId}]`;
 const wikiActor = jest.fn<() => Promise<string>>().mockResolvedValue('Sapper-bot');
 const edit = {
@@ -96,6 +102,7 @@ describe('wiki bot run history', () => {
     jest.useFakeTimers({ now: minute });
     dynamoSend.mockReset().mockResolvedValue({});
     indexSend.mockReset().mockResolvedValue({});
+    runBotSend.mockReset().mockResolvedValue({});
     wait.mockClear();
     callWiki.mockReset();
     wikiActor.mockClear();
@@ -133,17 +140,36 @@ describe('wiki bot run history', () => {
         withoutRunMarker('old summary'),
         summaryRunId(stamped),
         summaryRunId(undefined),
-        summaryRunId(marker.replace('ריצה repair-123', 'ריצה other')),
+        summaryRunId(marker.slice(0, -1)),
         addRunMarker('', runId, 'sapper-runs'),
       ]).toStrictEqual([
-        `/* כותרת */  ${marker} שינוי טקסט`, summary, 'old summary', runId, undefined, undefined, marker,
+        `${summary} · ${marker}`, summary, 'old summary', runId, undefined, undefined, marker,
       ]);
       expect(() => addRunMarker('', runId, 'invalid/wiki')).toThrow('RUN_HISTORY_TOOL_NAME');
 
-      const clipped = addRunMarker('★'.repeat(500), runId, 'sapper-runs');
+      const clipped = addRunMarker('🌊'.repeat(500), runId, 'sapper-runs');
 
-      expect([...clipped]).toHaveLength(500);
-      expect(addRunMarker(`/* ${'X'.repeat(500)} */ change`, runId, 'sapper-runs')).toBe(`${marker} change`);
+      expect({
+        length: [...clipped].length, suffix: clipped.endsWith(` · ${marker}`),
+      }).toStrictEqual({ length: 500, suffix: true });
+      expect(addRunMarker(`/* ${'X'.repeat(500)} */ change`, runId, 'sapper-runs')).toBe(`change · ${marker}`);
+      expect(withoutRunMarker(addRunMarker('/* section */', runId, 'sapper-runs'))).toBe('/* section */');
+    });
+
+    it('recognizes and removes the old linked marker at the start or after a section', () => {
+      expect([
+        summaryRunId(legacyMarker),
+        summaryRunId(legacyMarker.replace(`ריצה ${runId}`, 'ריצה other')),
+        withoutRunMarker(`/* section */ ${legacyMarker} change`),
+      ]).toStrictEqual([runId, undefined, '/* section */ change']);
+    });
+
+    it('uses the appended link if the original summary already mentions another run', () => {
+      const original = 'Reverted [ריצה previous-run]';
+      const stamped = addRunMarker(original, runId, 'sapper-runs');
+
+      expect(summaryRunId(stamped)).toBe(runId);
+      expect(withoutRunMarker(stamped)).toBe(original);
     });
 
     it('stamps successful writes and saves results in the background without looking up the username', async () => {
@@ -159,7 +185,7 @@ describe('wiki bot run history', () => {
       expect(outcome).toBeGreaterThan(0);
       expect(outcome).toBeLessThan(5);
       expect(callWiki.mock.calls.map(([req]) => req.data.get('summary'))).toStrictEqual(
-        Array(101).fill(`${marker} Change text`),
+        Array(101).fill(`Change text · ${marker}`),
       );
       expect(fetchWiki).not.toHaveBeenCalled();
       expect(dynamoSend.mock.calls.map(([cmd]) => unpack(cmd.input.Item).length)).toStrictEqual([25, 25, 25, 25, 1]);
@@ -178,7 +204,12 @@ describe('wiki bot run history', () => {
       const [claim, listing, botRun, bot] = indexSend.mock.calls[0][0].input.TransactItems;
 
       expect(claim.Put).toMatchObject({
-        Item: { runId: indexPartition, action: { S: `id#${runId}` } },
+        Item: {
+          runId: indexPartition,
+          action: { S: `id#${runId}` },
+          botId: { S: 'archive-function' },
+          botName: { S: 'Archive bot' },
+        },
         ConditionExpression: 'attribute_not_exists(runId)',
       });
       expect(listing.Put.Item).toStrictEqual({
@@ -351,7 +382,7 @@ describe('wiki bot run history', () => {
         tool: '', finish: () => 'done', outcome: 'done', summary: 'לוג ריצה: Test',
       },
       {
-        tool: 'sapper-runs', finish: () => Promise.reject(callbackError), outcome: callbackError, summary: `${marker} לוג ריצה: Test`,
+        tool: 'sapper-runs', finish: () => Promise.reject(callbackError), outcome: callbackError, summary: `לוג ריצה: Test · ${marker}`,
       },
     ];
 
@@ -465,7 +496,7 @@ describe('wiki bot run history', () => {
         const reply = trackWrite(apiUrl, '?action=discussiontoolsedit', 'post', data, wikiActor);
 
         expect(reply?.params.get('wikitext')).toBe('Message');
-        expect(reply?.params.get('summary')).toBe(`${marker} Reply`);
+        expect(reply?.params.get('summary')).toBe(`Reply · ${marker}`);
 
         reply?.recordResult({ discussiontoolsedit: {} });
       }, { remainingMs: 10_000 });
@@ -818,8 +849,11 @@ describe('wiki bot run history', () => {
     it('renders the bot name, escaped titles, edit and log permalinks, and pagination', async () => {
       const logKey = `${time}#${site}#log#13`;
       dynamoSend.mockResolvedValueOnce({
-        Items: [{ action: { S: cursor }, botName: { S: 'בוט ארכוב & שיחות' } }, { action: { S: logKey } }],
+        Items: [{ action: { S: cursor }, botName: { S: 'Another bot for the same run' } }, { action: { S: logKey } }],
         LastEvaluatedKey: { action: { S: logKey } },
+      });
+      runBotSend.mockResolvedValueOnce({
+        Items: [{ botName: { S: 'בוט ארכוב & שיחות' }, botId: { S: 'archive-function' } }],
       });
       fetchWiki
         .mockResolvedValueOnce(json({
@@ -847,11 +881,56 @@ describe('wiki bot run history', () => {
         '&lt;a href=&quot;unsafe&quot;&gt;&#39;&amp;&lt;/a&gt;',
         `href="/run/${runId}"`,
         'href="/runs"',
+        '<a href="/bots/archive-function">ריצות הבוט</a>',
         `?cursor=${encodeURIComponent(logKey)}`,
       ];
 
       expect(parts.filter((part) => !res.body.includes(part))).toHaveLength(0);
       expect(new URL(String(fetchWiki.mock.calls[1][0])).searchParams.get('leids')).toBe('13');
+      expect({
+        actionQueries: dynamoSend.mock.calls.length,
+        botQuery: runBotSend.mock.calls[0][0].input,
+      }).toMatchObject({
+        actionQueries: 1,
+        botQuery: {
+          KeyConditionExpression: 'runId = :index AND #action = :id',
+          ExpressionAttributeValues: { ':index': indexPartition, ':id': { S: `id#${runId}` } },
+          Limit: 1,
+        },
+      });
+    });
+
+    it.each([
+      { ids: ['archive-function', '<invalid>'], link: true },
+      { ids: ['archive-function', 'other-archive-function'], link: false },
+      { ids: [], link: false },
+    ])('links older runs only when their bot name resolves to one valid bot ($ids)', async ({ ids, link }) => {
+      const botName = { S: 'בוט ארכוב' };
+      runBotSend.mockResolvedValueOnce({ Items: [{}] });
+      dynamoSend.mockResolvedValueOnce({ Items: [{ action: { S: cursor }, botName }] })
+        .mockResolvedValueOnce({
+          Items: [...ids.map((id) => ({ action: { S: id }, botName })),
+            { action: { S: 'protect-function' }, botName: { S: 'בוט הגנה' } }],
+        });
+      fetchWiki.mockResolvedValueOnce(json({ query: { pages: [] } }));
+
+      const response = await view(urlEvent);
+
+      expect(response.statusCode).toBe(200);
+      expect(response.body.includes('href="/bots/archive-function"')).toBe(link);
+      expect(response.body).toContain('href="/runs"');
+    });
+
+    it('shows the run when the fallback lookup for an older run fails', async () => {
+      jest.spyOn(logger, 'logWarning').mockImplementation(() => {});
+      dynamoSend.mockResolvedValueOnce({ Items: [{ action: { S: cursor }, botName: { S: 'בוט ארכוב' } }] })
+        .mockRejectedValueOnce(new Error('Directory unavailable'));
+      fetchWiki.mockResolvedValueOnce(json({ query: { pages: [] } }));
+
+      await expect(view(urlEvent)).resolves.toMatchObject({
+        statusCode: 200, body: expect.stringContaining('href="/runs"'),
+      });
+      expect(logger.logWarning).toHaveBeenCalledWith(expect.stringContaining('Directory unavailable'));
     });
 
     it('rejects invalid paths, cursors and methods before querying DynamoDB', async () => {
