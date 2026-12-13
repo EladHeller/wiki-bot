@@ -54,7 +54,7 @@ jobs:
               query = urlencode({'identifier': symbol, 'key': key})
               connection = HTTPSConnection('financialdata.net', timeout=12)
               try:
-                  connection.request('GET', '/api/v1/stock-prices?' + query, headers={'Accept': 'application/json'})
+                  connection.request('GET', '/api/v1/stock-prices?' + query, headers={'Accept': 'application/json', 'User-Agent': 'wiki-bot-price-diagnostic'})
                   response = connection.getresponse()
                   if response.status != 200:
                       return f'http_{response.status}', None, None
@@ -64,26 +64,33 @@ jobs:
               finally:
                   connection.close()
 
-          def explain_auth_failure(route, params, key):
+          def auth_fingerprint(route, params):
               connection = HTTPSConnection('financialdata.net', timeout=12)
               try:
-                  query = urlencode({**params, 'key': key})
-                  connection.request('GET', route + '?' + query, headers={'Accept': 'application/json'})
+                  query = urlencode(params)
+                  connection.request('GET', route + '?' + query, headers={
+                      'Accept': 'application/json',
+                      'User-Agent': 'wiki-bot-price-diagnostic',
+                  })
                   response = connection.getresponse()
-                  sample = response.read(1024).lower()
-                  if b'invalid api key' in sample:
-                      reason = 'invalid_api_key'
-                  elif b'expired' in sample:
-                      reason = 'expired'
-                  elif b'not activated' in sample or b'verify' in sample:
-                      reason = 'account_verification'
-                  else:
-                      reason = 'unclassified'
-                  print('Authentication diagnostic:', route, response.status, reason)
+                  sample = response.read(1024)
+                  return response.status, response.getheader('Content-Type', '').split(';')[0], sample
               except (OSError, HTTPException, ValueError):
-                  print('Authentication diagnostic:', route, 'request_error')
+                  return None, '', b''
               finally:
                   connection.close()
+
+          def explain_auth_failure(route, params, key):
+              with_key = auth_fingerprint(route, {**params, 'key': key})
+              no_key = auth_fingerprint(route, params)
+              allowed_types = {'application/json', 'text/html', 'text/plain'}
+              status, media_type, sample = with_key
+              print('Authentication diagnostic:', route, status,
+                    media_type if media_type in allowed_types else 'other_or_empty',
+                    'same_status_as_no_key:', status == no_key[0],
+                    'same_payload_as_no_key:', sample == no_key[2],
+                    'invalid_key_message:', b'invalid api key' in sample.lower(),
+                    'empty_payload:', not sample)
 
           def main(rows):
               raw_key = os.environ.get('FDN_API_KEY', '')
