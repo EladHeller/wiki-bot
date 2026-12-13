@@ -2,6 +2,13 @@
 
 Hebrew Wikipedia/Wikidata bot on AWS Lambda (`nodejs24.x`). Read `package.json`, `tsconfig.json`, and `.eslintrc.yml` for stack, layout, and lint rules.
 
+## Pull requests
+
+- Open pull requests as ready for review.
+- Obtain explicit approval from Elad Heller in the active conversation before merging any pull request. Approval applies to the specific pull request and the head commit being merged. If the head changes, ask again.
+- Apply the same approval requirement before enabling auto-merge, entering a merge queue, or landing a pull request's changes by direct push.
+- State the pull request number and the head commit when requesting approval. Verify the head commit when executing the merge.
+
 ## Style (team preference, not in linter)
 
 - No comments or JSDoc unless truly necessary
