@@ -99,21 +99,75 @@ Resources:
             Name: Market-value-scheduler
 
   UsStocksFunction:
-    Type: AWS::Serverless::Function
+    Type: AWS::Lambda::Function
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Reuses the Playwright image for Google Finance lookups.
+        must: Keep the existing schedule disabled until the wiki migration is applied.
     Properties:
-      FunctionName: US-stocks-function
-      Handler: dist/usMarketValue/index.main
-      Policies:
-        - !Ref RecordRunHistoryPolicy
+      FunctionName: US-stocks-browser-function
+      PackageType: Image
+      Role: !GetAtt UsStocksFunctionRole.Arn
+      Code:
+        ImageUri: !Sub ${AWS::AccountId}.dkr.ecr.us-east-1.amazonaws.com/wiki-bot-playwright:${ImageVersion}
+      ImageConfig:
+        Command:
+          - dist/usMarketValue/index.main
       Timeout: 900
       MemorySize: 2048
-      Events:
-        Schedule:
-          Type: Schedule
-          Properties:
-            Schedule: cron(0 22 ? * * *)
-            Name: US-stocks-scheduler
-            Enabled: false
+      DeadLetterConfig:
+        TargetArn: !GetAtt GeneralDlqQueue.Arn
+      Environment:
+        Variables:
+          USER_NAME: !Ref WikiUserName
+          PASSWORD: !Ref WikiPassword
+          BASE_URL: !Ref WikiBaseUrl
+          BOT_NAME: !Ref WikiBotName
+          RUN_HISTORY_TOOL_NAME: !Ref WikiRunToolName
+          RUN_HISTORY_TABLE: !Ref RunHistoryTable
+          RUN_HISTORY_REGION: !Ref AWS::Region
+
+  UsStocksFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Action:
+              - sts:AssumeRole
+            Effect: Allow
+            Principal:
+              Service:
+                - lambda.amazonaws.com
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - !Ref RecordRunHistoryPolicy
+      Policies:
+        - PolicyName: DeadLetterQueuePolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Action: sqs:SendMessage
+                Resource: !GetAtt GeneralDlqQueue.Arn
+                Effect: Allow
+
+  UsStocksFunctionSchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: US-stocks-scheduler
+      State: DISABLED
+      ScheduleExpression: cron(45 6 ? * * *)
+      Targets:
+        - Arn: !GetAtt UsStocksFunction.Arn
+          Id: UsStocksFunctionScheduleLambdaTarget
+
+  UsStocksFunctionSchedulePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref UsStocksFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt UsStocksFunctionSchedule.Arn
 
   PurgeBirthdayFunction:
     Type: AWS::Serverless::Function

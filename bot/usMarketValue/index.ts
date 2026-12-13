@@ -1,58 +1,13 @@
-import { getCompanyData, getTickerFromWikiPage, WikiPageWithGoogleFinance } from '../API/googleFinanceApi';
-import { currencyName, getLocalDate, promiseSequence } from '../utilities';
+import { getTickerFromWikiPage } from '../API/googleFinanceApi';
 import botLoggerDecorator from '../decorators/botLoggerDecorator';
-import { findTemplate, getTemplateKeyValueData, templateFromKeyValueData } from '../wiki/newTemplateParser';
-import validateDataChanges from '../utilities/dataValidation';
-import WikiApi, { IWikiApi } from '../wiki/WikiApi';
+import WikiApi from '../wiki/WikiApi';
 import { getGoogleFinanceLinks } from '../wiki/SharedWikiApiFunctions';
 import { buildTable } from '../wiki/wikiTableParser';
 import { companiesWithTicker } from '../wiki/WikidataSparql';
-
-const baseMarketValueTemplate = 'תבנית:שווי שוק חברה בורסאית (ארצות הברית)';
-const marketValueTemplate = `${baseMarketValueTemplate}/נתונים`;
-
-async function updateTemplate(api: IWikiApi, marketValues: WikiPageWithGoogleFinance[]) {
-  const relevantCompanies = marketValues.filter(({ gf: { marketCap } }) => marketCap.number !== '0');
-  if (relevantCompanies.length === 0) {
-    throw new Error('No valid market caps received from Google Finance; aborting template update.');
-  }
-  const { content, revid } = await api.articleContent(marketValueTemplate);
-  if (!content) {
-    throw new Error('Failed to get template content');
-  }
-  const oldTemplate = findTemplate(content, '#switch: {{{ID}}}', marketValueTemplate);
-  const oldData = getTemplateKeyValueData(oldTemplate);
-  const companies = relevantCompanies.map(
-    (marketValue) => [
-      marketValue.ticker,
-      `${marketValue.gf.marketCap.number} [[${currencyName[marketValue.gf.marketCap.currency] ?? marketValue.gf.marketCap.currency}]]`,
-    ],
-  ).sort((a, b) => (a[0] > b[0] ? 1 : -1));
-
-  const newTemplateData = {
-    ...Object.fromEntries(companies),
-    timestamp: getLocalDate(relevantCompanies[0].gf.marketCap.date ?? new Date().toDateString()),
-    '#default': '',
-  };
-
-  validateDataChanges(oldData, newTemplateData, marketValueTemplate);
-
-  const newTemplate = templateFromKeyValueData(newTemplateData, '#switch: {{{ID}}}');
-  const newContent = content.replace(oldTemplate, newTemplate);
-  const res = await api.edit(
-    marketValueTemplate,
-    'עדכון',
-    newContent,
-    revid,
-  );
-
-  console.log(res);
-
-  if ('error' in res) {
-    throw new Error(JSON.stringify(res.error));
-  }
-  await api.purge([baseMarketValueTemplate]);
-}
+import collectMarketValues from './sources';
+import {
+  dataTitle, readData, templateTitle, updateMarketValueData,
+} from './templateData';
 
 export async function checkWikidata() {
   const api = WikiApi();
@@ -114,19 +69,18 @@ export default async function usMarketValueBot() {
   console.log('Login success');
 
   const results = await getGoogleFinanceLinks(api);
-  console.log('links', Object.keys(results).length);
-  const marketValues: WikiPageWithGoogleFinance[] = [];
-  const pages = Object.values(results);
+  const tickers = [...new Set(Object.values(results).map(getTickerFromWikiPage).filter((id) => id != null))];
+  if (!tickers.length) throw new Error('No valid market-cap tickers; aborting template update.');
+  const { content, revid } = await api.articleContent(dataTitle);
+  if (!content || !revid) throw new Error('Failed to read market-cap template');
+  const updates = await collectMarketValues(tickers, readData(content).values);
+  const updated = updateMarketValueData(content, updates);
+  if (!updated.applied) throw new Error('No valid market caps received; aborting template update.');
+  if (updated.content === content) return;
 
-  await promiseSequence(5, pages.map((page) => async () => {
-    const data = await getCompanyData(page);
-    if (data) {
-      marketValues.push(data);
-    }
-  }));
-
-  console.log(`Google Finance: checked ${pages.length} pages, received ${marketValues.length} market caps`);
-  await updateTemplate(api, marketValues);
+  const response = await api.edit(dataTitle, 'עדכון', updated.content, revid);
+  if ('error' in response) throw new Error(JSON.stringify(response.error));
+  await api.purge([templateTitle]);
 }
 
 export const main = botLoggerDecorator(usMarketValueBot, { botName: 'בוט שווי שוק אמריקאי' });
