@@ -2,6 +2,7 @@ import { IWikiApi } from '../../wiki/WikiApi';
 import { findTemplate, getTemplateArrayData, getTemplateKeyValueData } from '../../wiki/newTemplateParser';
 import { getAllParagraphs } from '../../wiki/paragraphParser';
 import { getInnerLink, getInnerLinks } from '../../wiki/wikiLinkParser';
+import { nextWikiText } from '../../wiki/WikiParser';
 import { extractLastSignatureDate, isInactiveForDays } from '../../utilities/signatureUtils';
 import {
   getArchiveTitle,
@@ -20,6 +21,7 @@ const AUTO_ARCHIVE_BOX_TEMPLATE = 'תיבת ארכיון אוטומטי';
 const AUTO_ARCHIVE_TEMPLATE = 'בוט ארכוב אוטומטי';
 const DELETE_DELIVERY_TEMPLATE = 'מחיקת הודעות תפוצה';
 const NO_ARCHIVE_TEMPLATE = 'לא לארכוב';
+const DIRECT_ARCHIVE_PARAMETER = 'מיקום דף ארכיון אחרון';
 const BOT_NOTIFICATION_HEADER = '== הודעה מבוט הארכוב ==';
 const DEFAULT_INACTIVITY_DAYS = 30;
 const DEFAULT_ARCHIVE_HEADER = '{{ארכיון}}';
@@ -138,20 +140,24 @@ function matchesWildcardExpression(text: string, expression?: string): boolean {
 }
 
 function incrementArchivePageName(archiveName: string): string | null {
-  const parts = archiveName.split('/');
-  const lastPart = parts[parts.length - 1];
+  const suffix = archiveName.match(/\d+$/u)?.[0];
+  return suffix ? `${archiveName.slice(0, -suffix.length)}${BigInt(suffix) + 1n}` : null;
+}
 
-  const match = lastPart.match(/^(.+?)(\d+)\/?$/);
-  if (!match) {
-    return null;
+function findDirectArchiveParameter(template: string, talkPage: string) {
+  const parameterPattern = new RegExp(`^\\s*${DIRECT_ARCHIVE_PARAMETER}\\s*=\\s*`, 'u');
+  let pipe = template.indexOf('|');
+  let result: { start: number; value: string } | undefined;
+  while (pipe !== -1) {
+    const nextPipe = nextWikiText(template, pipe + 1, '|', false, talkPage);
+    const parameter = template.slice(pipe + 1, nextPipe === -1 ? -2 : nextPipe);
+    const key = parameter.match(parameterPattern)?.[0];
+    if (key != null) {
+      result = { start: pipe + 1 + key.length, value: parameter.slice(key.length).trimEnd() };
+    }
+    pipe = nextPipe;
   }
-
-  const prefix = match[1];
-  const number = parseInt(match[2], 10);
-  const newLastPart = `${prefix}${number + 1}`;
-
-  parts[parts.length - 1] = newLastPart;
-  return parts.join('/');
+  return result;
 }
 
 function detectLinkStyle(archiveBoxContent: string, talkPage: string): string {
@@ -275,7 +281,7 @@ export default function UserTalkArchiveBotModel(
       };
     }
 
-    const directArchivePageStr = params['מיקום דף ארכיון אחרון']?.trim();
+    const directArchivePageStr = params[DIRECT_ARCHIVE_PARAMETER]?.trim();
     const directArchivePage = directArchivePageStr
       ? (getInnerLink(directArchivePageStr)?.link ?? directArchivePageStr)
       : null;
@@ -490,14 +496,23 @@ export default function UserTalkArchiveBotModel(
       throw new Error('תבנית בוט ארכוב אוטומטי לא נמצאה');
     }
 
-    const updatedTemplate = template
-      .replace(`[[${oldArchivePage}]]`, `[[${newArchivePage}]]`)
-      .replace(oldArchivePage, newArchivePage);
+    const parameter = findDirectArchiveParameter(template, talkPage);
+    const archivePage = parameter && (getInnerLink(parameter.value)?.link ?? parameter.value);
+    if (archivePage === newArchivePage) {
+      return;
+    }
+    if (!parameter || archivePage !== oldArchivePage) {
+      throw new Error(`${DIRECT_ARCHIVE_PARAMETER} השתנה`);
+    }
+    const { start, value } = parameter;
+    const updatedTemplate = template.slice(0, start)
+      + value.replace(oldArchivePage, () => newArchivePage)
+      + template.slice(start + value.length);
 
     await wikiApi.edit(
       talkPage,
       '[[ויקיפדיה:בוט/בוט ארכוב אוטומטי|בוט ארכוב אוטומטי]]: עדכון דף ארכיון חדש',
-      content.replace(template, updatedTemplate),
+      content.replace(template, () => updatedTemplate),
       revid,
     );
   }
@@ -505,13 +520,13 @@ export default function UserTalkArchiveBotModel(
   interface ArchiveStrategy {
     archiveTitle: string;
     maxSizeNotification: string;
-    onNewArchiveCreated: (newArchiveTitle: string) => Promise<void>;
+    onArchiveAdvanced: (currentArchiveTitle: string, nextArchiveTitle: string) => Promise<void>;
   }
 
   async function createNextArchivePage(
     currentArchiveTitle: string,
     archiveHeader: string,
-    onNewArchiveCreated: (newArchiveTitle: string) => Promise<void>,
+    onArchiveAdvanced: ArchiveStrategy['onArchiveAdvanced'],
   ): Promise<string | null> {
     const newArchiveTitle = incrementArchivePageName(currentArchiveTitle);
     if (!newArchiveTitle) {
@@ -525,8 +540,8 @@ export default function UserTalkArchiveBotModel(
         '[[ויקיפדיה:בוט/בוט ארכוב אוטומטי|בוט ארכוב אוטומטי]]: יצירת דף ארכיון חדש',
         archiveHeader,
       );
-      await onNewArchiveCreated(newArchiveTitle);
     }
+    await onArchiveAdvanced(currentArchiveTitle, newArchiveTitle);
 
     return newArchiveTitle;
   }
@@ -536,7 +551,7 @@ export default function UserTalkArchiveBotModel(
     currentArchiveTitle: string,
     archiveHeader: string,
     createNewArchive: boolean,
-    onNewArchiveCreated: (newArchiveTitle: string) => Promise<void>,
+    onArchiveAdvanced: ArchiveStrategy['onArchiveAdvanced'],
     notificationMessage: string,
   ): Promise<string | null> {
     if (!createNewArchive) {
@@ -544,7 +559,7 @@ export default function UserTalkArchiveBotModel(
       return null;
     }
 
-    const newArchiveTitle = await createNextArchivePage(currentArchiveTitle, archiveHeader, onNewArchiveCreated);
+    const newArchiveTitle = await createNextArchivePage(currentArchiveTitle, archiveHeader, onArchiveAdvanced);
     if (!newArchiveTitle) {
       await notifyUserAboutArchive(
         wikiApi,
@@ -578,7 +593,7 @@ export default function UserTalkArchiveBotModel(
           currentArchiveTitle,
           archiveHeader,
           createNewArchive,
-          strategy.onNewArchiveCreated,
+          strategy.onArchiveAdvanced,
           strategy.maxSizeNotification,
         );
         if (!newTitle) {
@@ -603,7 +618,7 @@ export default function UserTalkArchiveBotModel(
             currentArchiveTitle,
             archiveHeader,
             createNewArchive,
-            strategy.onNewArchiveCreated,
+            strategy.onArchiveAdvanced,
             `דף הארכיון [[${currentArchiveTitle}]] הגיע לגודל המקסימלי ויש עוד תוכן לארכוב. יש ליצור דף ארכיון חדש.`,
           );
           if (!newTitle) {
@@ -637,7 +652,7 @@ export default function UserTalkArchiveBotModel(
           archiveTitle,
           maxSizeNotification: `דף הארכיון [[${archiveTitle}]] הגיע לגודל המקסימלי. `
             + 'יש ליצור דף ארכיון חדש ולעדכן את תיבת הארכיון.',
-          onNewArchiveCreated: (newArchiveTitle) => updateArchiveBoxWithNewPage(
+          onArchiveAdvanced: (_currentArchiveTitle, newArchiveTitle) => updateArchiveBoxWithNewPage(
             wikiApi,
             talkPage,
             archiveBoxPage,
@@ -652,7 +667,7 @@ export default function UserTalkArchiveBotModel(
     return performArchive(talkPage, archiveHeader, maxArchiveSize, createNewArchive, paragraphs, {
       archiveTitle: archiveTitleResult.archiveTitle,
       maxSizeNotification: `דף הארכיון [[${archiveTitleResult.archiveTitle}]] הגיע לגודל המקסימלי. יש ליצור דף ארכיון חדש ולעדכן את תיבת הארכיון.`,
-      onNewArchiveCreated: (newArchiveTitle) => updateArchiveBoxWithNewPage(
+      onArchiveAdvanced: (_currentArchiveTitle, newArchiveTitle) => updateArchiveBoxWithNewPage(
         wikiApi,
         talkPage,
         archiveBoxPage,
@@ -672,9 +687,9 @@ export default function UserTalkArchiveBotModel(
     return performArchive(talkPage, archiveHeader, maxArchiveSize, createNewArchive, paragraphs, {
       archiveTitle: directArchivePage,
       maxSizeNotification: `דף הארכיון [[${directArchivePage}]] הגיע לגודל המקסימלי. יש ליצור דף ארכיון חדש ולעדכן את {{תב|בוט ארכוב אוטומטי}}.`,
-      onNewArchiveCreated: (newArchiveTitle) => updateDirectArchiveTemplateParameter(
+      onArchiveAdvanced: (currentArchiveTitle, newArchiveTitle) => updateDirectArchiveTemplateParameter(
         talkPage,
-        directArchivePage,
+        currentArchiveTitle,
         newArchiveTitle,
       ),
     });
