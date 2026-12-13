@@ -64,15 +64,47 @@ jobs:
               finally:
                   connection.close()
 
+          def explain_auth_failure(route, params, key):
+              connection = HTTPSConnection('financialdata.net', timeout=12)
+              try:
+                  query = urlencode({**params, 'key': key})
+                  connection.request('GET', route + '?' + query, headers={'Accept': 'application/json'})
+                  response = connection.getresponse()
+                  sample = response.read(1024).lower()
+                  if b'invalid api key' in sample:
+                      reason = 'invalid_api_key'
+                  elif b'expired' in sample:
+                      reason = 'expired'
+                  elif b'not activated' in sample or b'verify' in sample:
+                      reason = 'account_verification'
+                  else:
+                      reason = 'unclassified'
+                  print('Authentication diagnostic:', route, response.status, reason)
+              except (OSError, HTTPException, ValueError):
+                  print('Authentication diagnostic:', route, 'request_error')
+              finally:
+                  connection.close()
+
           def main(rows):
-              key = os.environ.get('FDN_API_KEY')
+              raw_key = os.environ.get('FDN_API_KEY', '')
+              key = raw_key.strip()
+              if key.startswith('FDN_API_KEY='):
+                  key = key.split('=', 1)[1].strip()
+              if len(key) >= 2 and key[0] == key[-1] and key[0] in (chr(34), chr(39)):
+                  key = key[1:-1].strip()
+              if key != raw_key:
+                  print('Removed surrounding whitespace or assignment formatting from the secret.')
               if not key:
                   print('FDN_API_KEY is missing.')
                   return 2
               anchor = fetch_price('AAPL', key)
               if anchor[0] != 'current_close':
                   print('Apple pilot result:', anchor[0], 'date:', anchor[1])
-              if anchor[0] in {'http_401', 'http_403', 'http_429'}:
+              if anchor[0] == 'http_401':
+                  explain_auth_failure('/api/v1/stock-prices', {'identifier': 'AAPL'}, key)
+                  explain_auth_failure('/api/v1/stock-symbols', {}, key)
+                  return 2
+              if anchor[0] in {'http_403', 'http_429'}:
                   return 2
 
               stop = Event()
