@@ -84,13 +84,16 @@ export default async function fetchGoogleValues(candidates: Listing[], signal: A
           logger.logWarning(`Google Finance limited requests (HTTP ${response.status()})`);
           break;
         }
-        if (/verifying|before you continue|unusual traffic/i.test(await page.title())) {
-          logger.logWarning(`Google Finance returned verification for ${candidate.id}`);
-          break;
+        if (response?.ok()) {
+          const html = await response.text();
+          if (/<title[^>]*>[^<]*(verifying|before you continue|unusual traffic)/i.test(html)) {
+            logger.logWarning(`Google Finance returned verification for ${candidate.id}`);
+            break;
+          }
+          const value = readGoogleQuote(html, response.url(), candidate);
+          if (value) values.set(candidate.id, value);
+          else logger.logWarning(`Google Finance did not return the expected quote for ${candidate.id}`);
         }
-        const value = response?.ok() && readGoogleQuote(await page.content(), page.url(), candidate);
-        if (value) values.set(candidate.id, value);
-        else logger.logWarning(`Google Finance did not return the expected quote for ${candidate.id}`);
       } catch (error) {
         logger.logWarning(`Google Finance lookup failed for ${candidate.id}: ${String(error)}`);
       }

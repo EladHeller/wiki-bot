@@ -6,6 +6,8 @@ jest.unstable_mockModule('../usMarketValue/googleFallback', () => ({ default: je
 jest.unstable_mockModule('../usMarketValue/stocksScores', () => ({
   fetchBulk: jest.fn(),
   fetchClosingQuote: jest.fn(),
+  fetchMarketSession: jest.fn(),
+  parseBulkMarketValue: jest.fn(),
   StocksScoresRateLimitError: class extends Error {},
 }));
 jest.unstable_mockModule('../usMarketValue/listings', () => ({
@@ -14,7 +16,9 @@ jest.unstable_mockModule('../usMarketValue/listings', () => ({
 }));
 const { default: fetchGoogleValues } = await import('../usMarketValue/googleFallback');
 const { companyListing, fetchDirectories } = await import('../usMarketValue/listings');
-const { fetchBulk, fetchClosingQuote, StocksScoresRateLimitError } = await import('../usMarketValue/stocksScores');
+const {
+  fetchBulk, fetchClosingQuote, fetchMarketSession, parseBulkMarketValue, StocksScoresRateLimitError,
+} = await import('../usMarketValue/stocksScores');
 const { default: collectMarketValues } = await import('../usMarketValue/sources');
 
 const value = {
@@ -28,6 +32,8 @@ describe('uS market value source orchestration', () => {
     jest.mocked(fetchDirectories).mockResolvedValue(directory);
     jest.mocked(fetchBulk).mockResolvedValue(new Map());
     jest.mocked(fetchClosingQuote).mockResolvedValue(undefined);
+    jest.mocked(fetchMarketSession).mockResolvedValue(undefined);
+    jest.mocked(parseBulkMarketValue).mockReturnValue(undefined);
     jest.mocked(fetchGoogleValues).mockResolvedValue(new Map());
   });
 
@@ -48,6 +54,7 @@ describe('uS market value source orchestration', () => {
   it('keeps operating if the feed, exchange directory or browser fails', async () => {
     jest.mocked(fetchBulk).mockRejectedValue(new Error('no bulk'));
     jest.mocked(fetchDirectories).mockRejectedValue(new Error('no directory'));
+    jest.mocked(fetchMarketSession).mockRejectedValue(new Error('no session'));
     jest.mocked(fetchGoogleValues).mockRejectedValue(new Error('no browser'));
 
     await expect(collectMarketValues(['AAPL'], {})).resolves.toStrictEqual(new Map());
@@ -57,10 +64,36 @@ describe('uS market value source orchestration', () => {
   it('continues to the fallback after individual provider errors or rate limits', async () => {
     jest.mocked(fetchClosingQuote).mockRejectedValueOnce(new StocksScoresRateLimitError('rate limited'))
       .mockRejectedValueOnce(new Error('other failure'));
-    const tickers = Array.from({ length: 8 }, (_, i) => `Q${i}`);
+    const tickers = Array.from({ length: 12 }, (_, i) => `Q${i}`);
 
     await expect(collectMarketValues(tickers, {})).resolves.toStrictEqual(new Map());
-    expect(fetchClosingQuote).toHaveBeenCalledTimes(5);
+    expect(fetchClosingQuote).toHaveBeenCalledTimes(8);
     expect(jest.mocked(fetchGoogleValues).mock.calls[0][0]).toHaveLength(tickers.length);
+  });
+
+  it('uses bulk coverage while dated prices are pending and starts Google without waiting for them', async () => {
+    const snapshot = { symbol: 'AAPL', createdAt: '2026-12-12T00:00:00Z' };
+    const cap = { marketCap: value.marketCap, currency: value.currency, day: value.day };
+    jest.mocked(fetchBulk).mockResolvedValue(new Map([['AAPL', snapshot]]));
+    jest.mocked(parseBulkMarketValue).mockReturnValueOnce(cap);
+    const closingPrice = Promise.withResolvers<typeof value>();
+    const details = new Map([['AAPL', closingPrice.promise]]);
+    jest.mocked(fetchClosingQuote).mockImplementation(async (symbol) => details.get(symbol));
+    const google = Promise.withResolvers<void>();
+    jest.mocked(fetchGoogleValues).mockImplementation(async () => {
+      google.resolve();
+      return new Map();
+    });
+    const run = collectMarketValues(['AAPL', 'MISSING'], {});
+
+    await google.promise;
+
+    expect(fetchGoogleValues).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'MISSING' }),
+    ], expect.any(AbortSignal));
+
+    closingPrice.resolve(value);
+
+    await expect(run).resolves.toStrictEqual(new Map([['AAPL', value]]));
   });
 });

@@ -3,7 +3,7 @@ import {
 } from '@jest/globals';
 import { companyListing, fetchDirectories, parseDirectories } from '../usMarketValue/listings';
 import {
-  fetchBulk, fetchClosingQuote, parseClosingQuote, StocksScoresRateLimitError,
+  fetchBulk, fetchClosingQuote, fetchMarketSession, parseBulkMarketValue, parseClosingQuote, StocksScoresRateLimitError,
 } from '../usMarketValue/stocksScores';
 
 const quote = {
@@ -64,6 +64,32 @@ describe('uS market quote providers', () => {
     { ...quote, marketCap: Infinity },
   ])('rejects an invalid regular-market quote %#', (input) => {
     expect(parseClosingQuote('AAPL', input)).toBeUndefined();
+  });
+
+  it('uses a bulk snapshot from after an independently dated session without claiming a closing price', async () => {
+    jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ quote })).mockResolvedValueOnce(Response.json({}));
+    const session = await fetchMarketSession(signal);
+
+    expect(session).toStrictEqual({ day: '2026-12-11', closedAt: Date.parse(quote.regularMarketTime) });
+    expect(parseBulkMarketValue(bulk, session)).toStrictEqual({
+      marketCap: '4.92 [[טריליון]]', day: '2026-12-11', currency: 'USD',
+    });
+    await expect(fetchMarketSession(signal)).resolves.toBeUndefined();
+  });
+
+  it('rejects incomplete, earlier, or future bulk snapshots', () => {
+    const session = { day: '2026-12-11', closedAt: Date.parse(quote.regularMarketTime) };
+    const rejected = [
+      parseBulkMarketValue(undefined, session),
+      parseBulkMarketValue(bulk, undefined),
+      parseBulkMarketValue({ ...bulk, createdAt: '2026-12-10' }, session),
+      parseBulkMarketValue({ ...bulk, createdAt: '2027-01-01' }, session),
+      parseBulkMarketValue({ ...bulk, quote: undefined }, session),
+      parseBulkMarketValue({ ...bulk, quote: { ...bulk.quote, regularMarketPrice: Infinity } }, session),
+      parseBulkMarketValue({ ...bulk, quote: { ...bulk.quote, marketCap: undefined } }, session),
+    ];
+
+    expect(rejected).toStrictEqual(rejected.map(() => undefined));
   });
 
   it('reads the feed once and handles missing and rate-limited quote responses', async () => {

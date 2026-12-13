@@ -7,7 +7,9 @@ Each ticker now also supports `/date`, `/close` and `/close-date`. The wrapper e
 The migration seeds per-ticker market-cap dates from the existing shared date, installs the compatible
 wrapper, and rewrites paired date calls in articles to use the stock's ID. It leaves existing close
 prices and dates intact. The bot fills in a closing price only when it can associate the regular-session
-price with a trading date. A failed lookup preserves the preceding values and dates.
+price with a trading date. For reliable bulk snapshots taken after the verified US session,
+the bot can update the market cap while retrieving each security's closing quote in parallel
+with Google Finance. A failed lookup preserves the preceding values and dates.
 
 ## Preview and apply
 

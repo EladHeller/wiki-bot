@@ -37,6 +37,26 @@ export async function fetchBulk(signal: AbortSignal): Promise<Map<string, BulkQu
   return new Map(data.filter((row) => typeof row?.symbol === 'string').map((row) => [row.symbol, row]));
 }
 
+type MarketSession = { day: string; closedAt: number };
+
+function formatMarketCap(amount: number): string | undefined {
+  const band = bands.find(([scale]) => amount >= scale);
+  if (!band || !Number.isFinite(amount)) return undefined;
+  const [scale, name] = band;
+  return `${(amount / scale).toFixed(2)} [[${name}]]`;
+}
+
+export function parseBulkMarketValue(row: BulkQuote | undefined, session: MarketSession | undefined) {
+  if (!row || !session) return undefined;
+  const captured = Date.parse(row.createdAt);
+  const close = row.quote?.regularMarketPrice ?? 0;
+  if (!(captured >= session.closedAt && captured <= Date.now()) || !(close > 0 && Number.isFinite(close))) {
+    return undefined;
+  }
+  const marketCap = formatMarketCap(row.quote?.marketCap ?? 0);
+  return marketCap ? { marketCap, currency: 'USD' as const, day: session.day } : undefined;
+}
+
 export function parseClosingQuote(symbol: string, quote: Quote | undefined, bulk?: BulkQuote): MarketValue | undefined {
   if (quote?.symbol !== symbol || quote.currency !== 'USD' || quote.market !== 'us_market'
     || !['CLOSED', 'POST', 'POSTPOST', 'PRE', 'PREPRE'].includes(quote.marketState ?? '')) return undefined;
@@ -48,21 +68,30 @@ export function parseClosingQuote(symbol: string, quote: Quote | undefined, bulk
   const useBulk = bulk?.quote?.regularMarketPrice === close
     && Date.parse(bulk.createdAt) >= timestamp && Date.parse(bulk.createdAt) <= Date.now();
   const amount = (useBulk ? bulk.quote?.marketCap : undefined) ?? quote.marketCap ?? 0;
-  const band = bands.find(([scale]) => amount >= scale);
-  if (!band || !Number.isFinite(amount)) return undefined;
-  const [scale, name] = band;
+  const marketCap = formatMarketCap(amount);
+  if (!marketCap) return undefined;
   return {
-    marketCap: `${(amount / scale).toFixed(2)} [[${name}]]`,
+    marketCap,
     currency: 'USD',
     day: new Date(timestamp).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }),
     close,
   };
 }
 
-export async function fetchClosingQuote(symbol: string, bulk: BulkQuote | undefined, signal: AbortSignal) {
+async function readQuote(symbol: string, signal: AbortSignal): Promise<Quote | undefined> {
   const data = await readJson(
     `scores?symbol=${encodeURIComponent(symbol)}`,
     AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
   );
-  return parseClosingQuote(symbol, data?.quote, bulk);
+  return data?.quote;
+}
+
+export async function fetchClosingQuote(symbol: string, bulk: BulkQuote | undefined, signal: AbortSignal) {
+  return parseClosingQuote(symbol, await readQuote(symbol, signal), bulk);
+}
+
+export async function fetchMarketSession(signal: AbortSignal): Promise<MarketSession | undefined> {
+  const quote = await readQuote('AAPL', signal);
+  const closed = parseClosingQuote('AAPL', quote);
+  return closed ? { day: closed.day, closedAt: Date.parse(String(quote?.regularMarketTime)) } : undefined;
 }
