@@ -1,0 +1,129 @@
+name: FinancialData.Net coverage check
+
+on:
+  push:
+    branches:
+      - diagnostics/fdn-price-coverage
+
+permissions: {}
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Measure closing-price coverage
+        env:
+          FDN_API_KEY: ${{ secrets.FDN_API_KEY }}
+        run: |
+          python3 -u - <<'PY'
+          from collections import Counter
+          from concurrent.futures import ThreadPoolExecutor
+          from datetime import date
+          from decimal import Decimal, InvalidOperation
+          from http.client import HTTPException, HTTPSConnection
+          import json
+          import os
+          from threading import Event, Lock
+          import time
+          from urllib.parse import urlencode
+
+          MARKET_DATE = date(2026, 12, 11)
+          SHARES_MAX_AGE_DAYS = 180
+          BENCHMARKS = {
+              'AAPL': (14532182000, Decimal('4921349510400')),
+              'AMZN': (10813138306, Decimal('2728588290000')),
+          }
+
+          def parse_price(records, symbol):
+              if not isinstance(records, list):
+                  return 'unexpected_response', None, None
+              for row in records:
+                  if not isinstance(row, dict) or str(row.get('trading_symbol', '')).upper() != symbol:
+                      continue
+                  try:
+                      as_of = date.fromisoformat(row['date'])
+                      close = Decimal(str(row['close']))
+                  except (KeyError, TypeError, ValueError, InvalidOperation):
+                      continue
+                  if close.is_finite() and close > 0:
+                      return ('current_close' if as_of >= MARKET_DATE else 'older_close'), as_of, close
+              return ('no_records' if not records else 'no_valid_close'), None, None
+
+          def fetch_price(symbol, key):
+              query = urlencode({'identifier': symbol, 'key': key})
+              connection = HTTPSConnection('financialdata.net', timeout=12)
+              try:
+                  connection.request('GET', '/api/v1/stock-prices?' + query, headers={'Accept': 'application/json'})
+                  response = connection.getresponse()
+                  if response.status != 200:
+                      return f'http_{response.status}', None, None
+                  return parse_price(json.loads(response.read(1_000_000)), symbol)
+              except (OSError, HTTPException, ValueError):
+                  return 'request_error', None, None
+              finally:
+                  connection.close()
+
+          def main(rows):
+              key = os.environ.get('FDN_API_KEY')
+              if not key:
+                  print('FDN_API_KEY is missing.')
+                  return 2
+              anchor = fetch_price('AAPL', key)
+              if anchor[0] != 'current_close':
+                  print('Apple pilot result:', anchor[0], 'date:', anchor[1])
+              if anchor[0] in {'http_401', 'http_403', 'http_429'}:
+                  return 2
+
+              stop = Event()
+              limiter = Lock()
+              next_slot = time.monotonic()
+
+              def fetch(row):
+                  nonlocal next_slot
+                  symbol, _ = row
+                  if symbol == 'AAPL':
+                      return anchor
+                  with limiter:
+                      slot = max(time.monotonic(), next_slot)
+                      next_slot = slot + 0.3
+                  time.sleep(max(0, slot - time.monotonic()))
+                  if stop.is_set():
+                      return 'not_requested_after_provider_limit', None, None
+                  quote = fetch_price(symbol, key)
+                  if quote[0] in {'http_401', 'http_429'}:
+                      stop.set()
+                  return quote
+
+              with ThreadPoolExecutor(max_workers=5) as pool:
+                  quotes = list(pool.map(fetch, rows))
+
+              status_counts = Counter(status for status, _, _ in quotes)
+              date_counts = Counter(as_of.isoformat() for _, as_of, _ in quotes if as_of)
+              matched = 0
+              matched_recent = 0
+              for (symbol, share_as_of), (status, price_as_of, close) in zip(rows, quotes):
+                  if status != 'current_close':
+                      continue
+                  if share_as_of:
+                      age = (price_as_of - date.fromisoformat(share_as_of)).days
+                      matched += int(age >= 0)
+                      matched_recent += int(0 <= age <= SHARES_MAX_AGE_DAYS)
+                  if symbol in BENCHMARKS and price_as_of == MARKET_DATE:
+                      shares, reference = BENCHMARKS[symbol]
+                      difference_pct = ((close * shares / reference) - 1) * 100
+                      print(f'{symbol} SEC-based estimate versus EODHD, {MARKET_DATE}: {difference_pct:+.3f}%')
+
+              print(f'Symbols selected: {len(rows)}')
+              print('Results:', json.dumps(dict(sorted(status_counts.items()))))
+              print('Quote dates:', json.dumps(dict(sorted(date_counts.items()))))
+              print('Current close with an SEC share count:', matched)
+              print(f'Current close with SEC share count dated within {SHARES_MAX_AGE_DAYS} days:', matched_recent)
+              for (symbol, _), (status, as_of, _) in zip(rows, quotes):
+                  if status != 'current_close':
+                      print(f'{symbol} {status} {as_of or ""}'.rstrip())
+              return 1 if stop.is_set() or not status_counts['current_close'] else 0
+
+          rows = json.loads('[["AAL","2026-10-16"],["AAPL","2026-10-23"],["ABBV","2026-10-26"],["ABT","2026-09-30"],["ACN","2010-03-19"],["ADBE","2026-09-18"],["ADSK","2026-11-19"],["AIG","2026-10-29"],["ALGT","2026-10-30"],["ALK","2026-10-31"],["ALLT","2025-12-31"],["AMAT","2026-12-04"],["AMCX",null],["AMD","2026-10-28"],["AMGN","2026-10-29"],["AMZN","2026-10-21"],["ANET","2026-10-29"],["ARBE","2026-03-01"],["ARM","2026-03-31"],["AUDC","2025-12-31"],["AVAV","2026-12-01"],["AXP","2026-10-15"],["AZN",null],["BA","2026-10-20"],["BABA","2026-03-31"],["BAC","2026-10-29"],["BBVA","2025-12-31"],["BCO","2026-10-30"],["BHP","2025-06-30"],["BIDU",null],["BIIB","2026-10-26"],["BLK","2025-04-30"],["BLRX","2026-03-08"],["BMY","2026-10-21"],["BNTX","2026-03-27"],["BODI",null],["BRK-A","2011-04-29"],["BSX","2026-10-29"],["BYND","2026-11-06"],["C","2026-01-31"],["CAKE","2026-10-26"],["CAMT","2025-12-31"],["CAT","2026-09-30"],["CBRS",null],["CCL","2026-09-22"],["CEVA","2026-11-04"],["CGEN","2025-12-31"],["CGNT","2026-01-31"],["CHGG","2026-10-27"],["CHKP","2025-12-31"],["CL","2026-09-30"],["CLBT","2026-02-23"],["CMCSA","2009-12-31"],["COLM","2026-10-23"],["COST","2026-09-29"],["CRM","2026-11-27"],["CRNT","2025-12-31"],["CROX","2026-10-22"],["CRWD","2026-11-19"],["CSCO","2026-11-12"],["CSTE","2025-12-31"],["CVX","2026-09-30"],["DAL","2026-09-30"],["DASH",null],["DD","2026-10-30"],["DDD","2026-10-28"],["DE","2026-08-02"],["DIS","2026-11-11"],["DOW","2026-09-30"],["DOX","2026-09-30"],["DPZ","2026-10-06"],["DRS","2026-10-28"],["EAF","2026-10-16"],["EBAY","2026-10-23"],["ELLO","2025-12-31"],["ENLT","2025-12-31"],["ERIC",null],["ESLT","2025-12-31"],["ESTC","2026-11-16"],["ETOR",null],["EVGN","2025-12-31"],["EW","2026-10-31"],["EXPE",null],["F","2011-04-28"],["FDX","2026-10-26"],["FFIV","2026-11-12"],["FLEX","2026-10-23"],["FORTY","2025-12-31"],["FROG","2026-10-30"],["FTNT","2026-10-27"],["FVRR","2025-12-31"],["GD","2026-10-04"],["GEN","2026-10-26"],["GILD","2026-10-23"],["GILT","2025-12-31"],["GLBE","2025-12-31"],["GM","2026-10-09"],["GME","2026-12-03"],["GOOG",null],["GRPN","2026-11-05"],["GS","2026-10-16"],["GSIT","2026-10-31"],["GTM","2026-10-30"],["H",null],["HAIN","2026-11-03"],["HAL","2026-10-16"],["HD","2026-11-17"],["HLF","2026-10-26"],["HLIT","2026-11-02"],["HLT","2026-10-22"],["HOG","2026-10-30"],["HPQ","2026-12-01"],["IBM","2026-09-30"],["ICCM","2025-12-31"],["ICL","2025-12-31"],["IHG","2025-12-31"],["INCR","2025-12-31"],["INFY","2026-03-31"],["INTC","2026-10-23"],["INVZ","2025-12-31"],["ITRN","2025-12-31"],["JACK","2026-12-02"],["JBLU","2026-09-30"],["JNJ","2026-10-15"],["JPM","2026-09-30"],["KD","2026-10-28"],["KEN","2025-12-31"],["KEYS","2026-08-27"],["KLAC","2026-10-26"],["KLTR","2026-11-02"],["KMB","2026-10-29"],["KO","2026-10-26"],["KODK","2026-07-29"],["KR","2026-12-08"],["KRNT","2025-12-31"],["LEVI","2019-01-30"],["LHX","2026-10-23"],["LLY","2026-10-26"],["LMT","2026-10-19"],["LOGI","2026-10-14"],["LOW","2026-11-23"],["LUV","2026-10-21"],["MA","2010-10-27"],["MAR","2026-10-26"],["MBLY","2026-10-21"],["MCD","2026-09-30"],["MDB","2026-11-27"],["MDT","2026-11-27"],["META",null],["MKC",null],["MMM","2026-09-30"],["MNDO","2025-12-31"],["MNDY","2025-12-31"],["MO","2026-10-21"],["MRK","2026-10-31"],["MRNA","2026-10-30"],["MRVL","2026-11-24"],["MS","2026-10-30"],["MSFT","2026-10-22"],["MU","2026-10-02"],["NAVN",null],["NICE","2025-12-31"],["NKE","2015-07-17"],["NNDM","2026-11-04"],["NNOX","2025-12-31"],["NOC","2026-10-15"],["NOK","2025-12-31"],["NOW","2026-09-30"],["NTAP","2026-11-27"],["NTGR","2026-10-28"],["NUS","2026-10-31"],["NVCR","2026-10-23"],["NVDA","2026-12-07"],["NVMI","2024-12-31"],["NWS",null],["NYAX","2025-12-31"],["NYT",null],["ONDS","2026-08-11"],["OPK","2026-10-20"],["ORCL","2026-09-07"],["ORMP","2026-11-11"],["PANW","2026-11-11"],["PAYO","2026-10-30"],["PBR","2025-12-31"],["PDD",null],["PERI","2025-12-31"],["PFE","2026-10-28"],["PGY",null],["PHG","2025-12-31"],["PINS",null],["PLTK","2026-11-02"],["PLTR",null],["PLUR","2026-11-11"],["PLX","2026-11-01"],["PLXS","2026-11-16"],["PM","2026-10-16"],["PRGO","2026-10-30"],["PYPL","2026-10-21"],["PZZA","2026-10-30"],["QCOM","2026-11-02"],["QSR","2024-04-23"],["RDCM","2025-12-31"],["RDDT",null],["RDWR","2025-12-31"],["RL",null],["RSKD",null],["RYAAY","2026-03-31"],["S",null],["SAP","2025-12-31"],["SBUX","2026-11-05"],["SEDG","2026-11-02"],["SILC","2025-12-31"],["SMWB","2025-12-31"],["SNDK","2026-10-26"],["SNOW","2026-11-20"],["SNY","2025-12-31"],["SPCB","2025-12-31"],["SPCX",null],["SSTK","2026-10-30"],["SSYS","2025-12-31"],["STX","2026-10-26"],["T","2026-10-15"],["TATT","2025-12-31"],["TBLA","2024-10-31"],["TDY","2026-10-14"],["TEVA","2026-09-30"],["TGT","2026-11-18"],["TKO",null],["TSEM","2025-12-31"],["TTWO","2026-10-26"],["TV",null],["TXN","2026-10-14"],["U","2026-10-28"],["UAA",null],["UAL","2026-10-15"],["UL","2025-12-31"],["UPS","2010-02-17"],["V","2010-01-27"],["VIA",null],["VLN","2025-12-31"],["VOD","2021-03-31"],["VRNS","2026-10-30"],["VWAV","2026-08-17"],["VZ","2026-09-30"],["WDC","2026-10-15"],["WDFC","2026-10-20"],["WEN","2026-10-29"],["WFC","2026-10-19"],["WIX","2025-12-31"],["WMG","2020-01-31"],["WMT","2026-11-25"],["WU","2026-10-28"],["XOM","2026-09-30"],["XTND","2026-11-05"],["ZIM","2025-12-31"],["ZM",null],["ZS","2026-11-25"]]')
+          raise SystemExit(main(rows))
+          PY
