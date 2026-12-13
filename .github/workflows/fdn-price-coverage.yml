@@ -88,6 +88,7 @@ jobs:
               status, media_type, sample = with_key
               safe_terms = set((
                   'account active activation api authentication authorization blocked credentials denied disabled email enabled entitled error expired forbidden inactive incorrect invalid key limit missing not plan provided quota required restricted revoked subscription suspended token trial unauthorized unconfirmed unsupported user valid validation verified verify wrong'
+                  ' access activated available current customer entitlement exists found license licence membership no none order package payment pending permission profile product registration service usage'
               ).split())
               def safe_description(payload):
                   return ' '.join(word for word in re.findall(r'[a-z]+',payload.decode('utf-8','replace').lower()) if word in safe_terms)
