@@ -118,7 +118,7 @@ export default async function usMarketValueBot() {
   const marketValues: WikiPageWithGoogleFinance[] = [];
   const pages = Object.values(results);
 
-  await promiseSequence(25, pages.map((page) => async () => {
+  await promiseSequence(5, pages.map((page) => async () => {
     const data = await getCompanyData(page);
     if (data) {
       marketValues.push(data);
