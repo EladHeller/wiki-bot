@@ -24,6 +24,7 @@ jobs:
           from http.client import HTTPException, HTTPSConnection
           import json
           import os
+          import re
           from threading import Event, Lock
           import time
           from urllib.parse import urlencode
@@ -85,12 +86,19 @@ jobs:
               no_key = auth_fingerprint(route, params)
               allowed_types = {'application/json', 'text/html', 'text/plain'}
               status, media_type, sample = with_key
+              safe_terms = set((
+                  'account active activation api authentication authorization blocked credentials denied disabled email enabled entitled error expired forbidden inactive incorrect invalid key limit missing plan provided quota required restricted revoked subscription suspended token trial unauthorized unconfirmed unauthorized unsupported valid validation verified verify wrong'
+              ).split())
+              def safe_description(payload):
+                  return ' '.join(word for word in re.findall(r'[a-z]+',payload.decode('utf-8','replace').lower()) if word in safe_terms)
               print('Authentication diagnostic:', route, status,
                     media_type if media_type in allowed_types else 'other_or_empty',
                     'same_status_as_no_key:', status == no_key[0],
                     'same_payload_as_no_key:', sample == no_key[2],
                     'invalid_key_message:', b'invalid api key' in sample.lower(),
                     'empty_payload:', not sample)
+              print('Provider response categories:', route, 'with secret:', safe_description(sample),
+                    'without secret:', safe_description(no_key[2]))
 
           def main(rows):
               raw_key = os.environ.get('FDN_API_KEY', '')
