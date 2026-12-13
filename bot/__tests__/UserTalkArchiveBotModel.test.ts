@@ -276,6 +276,105 @@ ${inertTemplate}`;
     });
   });
 
+  describe('direct archive rollover', () => {
+    const talkPage = 'שיחת משתמש:דוגמה';
+    const archivePrefix = 'משתמש:דוגמה/ארכיון/';
+    const archiveHeader = '{{ארכיון}}';
+    const updateSummary = '[[ויקיפדיה:בוט/בוט ארכוב אוטומטי|בוט ארכוב אוטומטי]]: עדכון דף ארכיון חדש';
+    const testTemplate = (index: number) => `{{תיבת ארכיון אוטומטי|מיקום דף ארכיון אחרון=${archivePrefix}${index}|גודל דף ארכיון=100}}`;
+    let pages: Map<string, { content: string; revid: number }>;
+
+    function readConfig(content: string) {
+      const config = model.getConfigFromPageContent(talkPage, content);
+      if (!config) throw new Error('Missing archive configuration');
+      return config;
+    }
+
+    beforeEach(() => {
+      model = UserTalkArchiveBotModel(wikiApi);
+      pages = new Map();
+      wikiApi.info.mockImplementation(async ([title]) => {
+        const page = pages.get(title);
+        return page ? [{ length: Buffer.byteLength(page.content) }] : [{ missing: '' }];
+      });
+      wikiApi.articleContent.mockImplementation(async (title) => {
+        const page = pages.get(title);
+        if (!page) throw new Error(`Missing page ${title}`);
+        return page;
+      });
+      wikiApi.create.mockImplementation(async (title, _summary, content) => {
+        if (pages.has(title)) throw new Error(`Page already exists: ${title}`);
+        pages.set(title, { content, revid: 1 });
+      });
+      wikiApi.edit.mockImplementation(async (title, _summary, content, baseRevId) => {
+        if (pages.get(title)?.revid !== baseRevId) throw new Error(`Edit conflict on ${title}`);
+        pages.set(title, { content, revid: baseRevId + 1 });
+        return {
+          edit: {
+            result: 'Success', pageid: 1, title, contentmodel: 'wikitext',
+          },
+        };
+      });
+    });
+
+    it.each([
+      ['plain title', (title: string) => title],
+      ['piped link', (title: string) => `[[${title}|ארכיון]]`],
+    ] as const)('advances through archives 15 to 20 with a %s', async (_format, archiveLink) => {
+      const paragraphs = Array.from({ length: 6 }, (_, index) => `==דיון ${index}==\n${'x'.repeat(60)}`);
+      const template = (index: number) => '{{בוט ארכוב אוטומטי'
+        + `|ראש דף ארכיון={{דוגמה|מיקום דף ארכיון אחרון=${archivePrefix}14}}\n`
+        + `| מיקום דף ארכיון אחרון = ${archiveLink(`${archivePrefix}${index}`)} \n|גודל דף ארכיון=200}}`;
+      const content = [template(14), ...paragraphs].join('\n\n');
+      pages.set(talkPage, { content, revid: 1 });
+      pages.set(`${archivePrefix}14`, { content: 'x'.repeat(200), revid: 1 });
+      const config = readConfig(content);
+
+      await model.archive(config, paragraphs);
+
+      const expectedTitles = [15, 16, 17, 18, 19, 20].map((index) => `${archivePrefix}${index}`);
+
+      expect(wikiApi.create.mock.calls.map(([title]) => title)).toStrictEqual(expectedTitles);
+      expect(wikiApi.edit.mock.calls.filter(([, summary]) => summary === updateSummary)
+        .map(([, , updatedContent]) => updatedContent.split('\n\n')[0]))
+        .toStrictEqual([15, 16, 17, 18, 19, 20].map(template));
+      expect(expectedTitles.map((title) => pages.get(title)?.content))
+        .toStrictEqual(paragraphs.map((paragraph) => `${config.archiveHeader}\n\n${paragraph}`));
+      expect(pages.get(talkPage)?.content).toBe(template(20));
+    });
+
+    it.each([19, 20])('handles an already-created archive 20 with the template at %s', async (index) => {
+      const paragraph = '==דיון==\nתוכן';
+      pages.set(talkPage, { content: `${testTemplate(index)}\n\n${paragraph}`, revid: 1 });
+      pages.set(`${archivePrefix}19`, { content: 'x'.repeat(100), revid: 1 });
+      pages.set(`${archivePrefix}20`, { content: archiveHeader, revid: 1 });
+      await model.archive(readConfig(testTemplate(19)), [paragraph]);
+
+      expect(pages.get(`${archivePrefix}20`)?.content).toBe(`${archiveHeader}\n\n${paragraph}`);
+      expect(pages.get(talkPage)?.content).toBe(testTemplate(20));
+      expect(wikiApi.edit.mock.calls.filter(([, summary]) => summary === updateSummary)).toHaveLength(20 - index);
+      expect(wikiApi.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['changed', testTemplate(21)],
+      ['removed', '{{תיבת ארכיון אוטומטי|גודל דף ארכיון=100}}'],
+    ])('stops when the archive parameter was %s', async (_change, template) => {
+      const paragraph = '==דיון==\nתוכן';
+      const content = `${template}\n\n${paragraph}`;
+      pages.set(talkPage, { content, revid: 1 });
+      pages.set(`${archivePrefix}19`, { content: 'x'.repeat(100), revid: 1 });
+      pages.set(`${archivePrefix}20`, { content: archiveHeader, revid: 1 });
+
+      await expect(model.archive(readConfig(testTemplate(19)), [paragraph]))
+        .rejects.toThrow('מיקום דף ארכיון אחרון השתנה');
+
+      expect(wikiApi.edit).not.toHaveBeenCalled();
+      expect(wikiApi.create).not.toHaveBeenCalled();
+      expect(pages.get(talkPage)?.content).toBe(content);
+    });
+  });
+
   describe('archive with archive box', () => {
     it('should throw when archive box page content is missing', async () => {
       const config = {
@@ -994,6 +1093,8 @@ Old discussion
       wikiApi.info.mockResolvedValueOnce([{ length: 50001 }]);
       wikiApi.info.mockResolvedValueOnce([{}]);
       wikiApi.info.mockResolvedValueOnce([{}]);
+      wikiApi.articleContent.mockResolvedValueOnce({ content: archiveBoxContent, revid: 2 });
+      wikiApi.info.mockResolvedValueOnce([{}]);
       wikiApi.articleContent.mockResolvedValueOnce({ content: newArchiveContent, revid: 4 });
       wikiApi.info.mockResolvedValueOnce([{}]);
       wikiApi.articleContent.mockResolvedValueOnce({ content: talkPageContent, revid: 1 });
@@ -1006,6 +1107,12 @@ Old discussion
 `]);
 
       expect(wikiApi.create).not.toHaveBeenCalled();
+      expect(wikiApi.edit).toHaveBeenCalledWith(
+        config.archiveBoxPage,
+        expect.any(String),
+        expect.stringContaining('[[שיחת משתמש:דוגמה/ארכיון 2|ארכיון 2]]'),
+        2,
+      );
       expect(wikiApi.edit).toHaveBeenCalledWith(
         'שיחת משתמש:דוגמה/ארכיון 2',
         '[[ויקיפדיה:בוט/בוט ארכוב אוטומטי|בוט ארכוב אוטומטי]]: ארכוב אוטומטי של דיונים ישנים',
@@ -1527,6 +1634,8 @@ Old discussion
 
       wikiApi.info.mockResolvedValueOnce([{ length: 50001 }]);
       wikiApi.info.mockResolvedValueOnce([{}]);
+      wikiApi.info.mockResolvedValueOnce([{}]);
+      wikiApi.articleContent.mockResolvedValueOnce({ content: talkPageContent, revid: 1 });
       wikiApi.info.mockResolvedValueOnce([{}]);
       wikiApi.articleContent.mockResolvedValueOnce({ content: newArchiveContent, revid: 10 });
       wikiApi.info.mockResolvedValueOnce([{}]);
@@ -2052,7 +2161,7 @@ Old discussion 3
 
       const paragraph1 = '==Discussion 1==\nContent 1\n';
       const paragraph2 = '==Discussion 2==\nContent 2\n';
-      const talkPageContent = '==Discussion==\nContent\n';
+      const talkPageContent = `{{בוט ארכוב אוטומטי|מיקום דף ארכיון אחרון=${config.directArchivePage}}}\n\n${paragraph1}\n${paragraph2}`;
 
       wikiApi.info.mockResolvedValueOnce([{ length: 50 }]);
       wikiApi.info.mockResolvedValueOnce([{}]);
@@ -2060,6 +2169,8 @@ Old discussion 3
       wikiApi.info.mockResolvedValueOnce([{}]);
       wikiApi.articleContent.mockResolvedValueOnce({ content: talkPageContent, revid: 1 });
       wikiApi.info.mockResolvedValueOnce([{}]);
+      wikiApi.info.mockResolvedValueOnce([{}]);
+      wikiApi.articleContent.mockResolvedValueOnce({ content: talkPageContent, revid: 2 });
       wikiApi.info.mockResolvedValueOnce([{ length: 50 }]);
       wikiApi.info.mockResolvedValueOnce([{}]);
       wikiApi.articleContent.mockResolvedValueOnce({ content: 'existing2', revid: 4 });
