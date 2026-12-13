@@ -113,6 +113,7 @@ Resources:
           Properties:
             Schedule: cron(0 22 ? * * *)
             Name: US-stocks-scheduler
+            Enabled: false
 
   PurgeBirthdayFunction:
     Type: AWS::Serverless::Function
