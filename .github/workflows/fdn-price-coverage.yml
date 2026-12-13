@@ -87,7 +87,7 @@ jobs:
               allowed_types = {'application/json', 'text/html', 'text/plain'}
               status, media_type, sample = with_key
               safe_terms = set((
-                  'account active activation api authentication authorization blocked credentials denied disabled email enabled entitled error expired forbidden inactive incorrect invalid key limit missing plan provided quota required restricted revoked subscription suspended token trial unauthorized unconfirmed unauthorized unsupported valid validation verified verify wrong'
+                  'account active activation api authentication authorization blocked credentials denied disabled email enabled entitled error expired forbidden inactive incorrect invalid key limit missing not plan provided quota required restricted revoked subscription suspended token trial unauthorized unconfirmed unsupported user valid validation verified verify wrong'
               ).split())
               def safe_description(payload):
                   return ' '.join(word for word in re.findall(r'[a-z]+',payload.decode('utf-8','replace').lower()) if word in safe_terms)
