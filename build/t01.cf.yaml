@@ -155,7 +155,7 @@ Resources:
     Type: AWS::Events::Rule
     Properties:
       Name: US-stocks-scheduler
-      State: DISABLED
+      State: ENABLED
       ScheduleExpression: cron(45 6 ? * * *)
       Targets:
         - Arn: !GetAtt UsStocksFunction.Arn
