@@ -17,23 +17,25 @@ const escaped: Record<string, string> = {
 
 const indexCursorPattern = /^date#\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z#([a-zA-Z0-9-]{1,64})$/;
 
-const indexScript = `(() => {
-  const link = document.getElementById('more-runs');
+const scrollScript = `(() => {
+  const link = document.getElementById('load-more');
   if (!link || !('IntersectionObserver' in window)) return;
-  const list = document.getElementById('run-list');
-  const status = document.getElementById('run-index-status');
+  const list = document.querySelector('[data-scroll-results]');
+  const empty = document.querySelector('[data-scroll-empty]');
+  const status = document.getElementById('scroll-status');
   let loading = false;
-  const observer = new IntersectionObserver(async (entries) => {
-    if (loading || !entries.some((entry) => entry.isIntersecting)) return;
+  async function loadMore() {
+    if (loading) return;
     loading = true;
     observer.unobserve(link);
-    status.textContent = 'טוען ריצות קודמות…';
+    status.textContent = 'טוען עוד…';
     try {
       const response = await fetch(link.href);
-      if (!response.ok) throw new Error('Cannot load more runs');
+      if (!response.ok) throw new Error('Cannot load more results');
       const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-      list.append(...page.getElementById('run-list').children);
-      const next = page.getElementById('more-runs');
+      list.append(...page.querySelector('[data-scroll-results]').children);
+      empty.hidden = list.childElementCount > 0;
+      const next = page.getElementById('load-more');
       if (next) {
         link.setAttribute('href', next.getAttribute('href'));
         observer.observe(link);
@@ -42,14 +44,22 @@ const indexScript = `(() => {
       }
       status.textContent = '';
     } catch {
-      status.textContent = 'הטעינה נכשלה. אפשר לפתוח את הקישור ידנית.';
+      status.textContent = 'הטעינה נכשלה. אפשר לנסות שוב דרך הקישור.';
     } finally {
       loading = false;
     }
+  }
+  const observer = new IntersectionObserver((entries) => {
+    if (entries.some((entry) => entry.isIntersecting)) return loadMore();
   }, { rootMargin: '240px' });
+  link.addEventListener('click', (event) => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    loadMore();
+  });
   observer.observe(link);
 })();`;
-const indexScriptHash = createHash('sha256').update(indexScript).digest('base64');
+const scrollScriptHash = createHash('sha256').update(scrollScript).digest('base64');
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => escaped[char]);
@@ -69,13 +79,13 @@ function runListItem({ id, startedAt, botName }: RunIndexEntry) {
 }
 
 function page(statusCode: number, heading: string, content: string, infiniteScroll = false) {
-  const indexPolicy = infiniteScroll ? `; script-src 'sha256-${indexScriptHash}'; connect-src 'self'` : '';
+  const scrollPolicy = infiniteScroll ? `; script-src 'sha256-${scrollScriptHash}'; connect-src 'self'` : '';
   return {
     statusCode,
     headers: {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
-      'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'${indexPolicy}`,
+      'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'${scrollPolicy}`,
       'referrer-policy': 'no-referrer',
       'x-content-type-options': 'nosniff',
     },
@@ -87,8 +97,27 @@ ul{padding:0;list-style:none}li{display:grid;grid-template-columns:7rem 1fr;gap:
 li small{grid-column:2}a{overflow-wrap:anywhere}nav{display:flex;flex-wrap:wrap;gap:.5rem 1.25rem;margin-block-start:1.25rem}
 #run-list li{grid-template-columns:minmax(0,1fr) auto}#run-list time{font-size:.9rem}
 #bot-list li{display:block}
-</style><main><h1>${heading}</h1>${content}</main>${infiniteScroll ? `<script>${indexScript}</script>` : ''}</html>`,
+</style><main><h1>${heading}</h1>${content}</main>${infiniteScroll ? `<script>${scrollScript}</script>` : ''}</html>`,
   };
+}
+
+function scrollResults({
+  id, items, emptyMessage, next, moreLabel, previousLink = '',
+}: {
+  id: string;
+  items: string[];
+  emptyMessage: string;
+  next: string | undefined;
+  moreLabel: string;
+  previousLink?: string;
+}) {
+  const results = `<ul id="${id}" data-scroll-results>${items.join('')}</ul>`;
+  const empty = `<p data-scroll-empty${items.length ? ' hidden' : ''}>${emptyMessage}</p>`;
+  const nextLink = next
+    ? `<a id="load-more" rel="next" href="?cursor=${encodeURIComponent(next)}">${moreLabel}</a>` : '';
+  const status = nextLink ? '<p id="scroll-status" role="status"></p>' : '';
+  const pagination = previousLink || nextLink ? `<nav>${previousLink}${nextLink}</nav>` : '';
+  return `${results}${empty}${status}${pagination}`;
 }
 
 const botListLink = '<nav><a href="/bots">כל הבוטים</a></nav>';
@@ -105,12 +134,11 @@ async function showRunIndex(cursor: string | undefined, botId?: string) {
     const botName = runs[0]?.botName;
     if (botId && !cursor && !runs.length) return page(404, 'הבוט לא נמצא', botListLink);
     const title = botId && botName ? escapeHtml(botName) : heading;
-    const empty = runs.length ? '' : '<p>אין ריצות להצגה.</p>';
-    const nextLink = next
-      ? `<nav><a id="more-runs" rel="next" href="?cursor=${encodeURIComponent(next)}">ריצות קודמות</a></nav>` : '';
     const items = runs.map((run) => runListItem(botId ? { ...run, botName: undefined } : run));
-    const content = `${botListLink}<ul id="run-list">${items.join('')}</ul>${empty}<p id="run-index-status" role="status"></p>${nextLink}`;
-    return page(200, title, content, Boolean(next));
+    const results = scrollResults({
+      id: 'run-list', items, emptyMessage: 'אין ריצות להצגה.', next, moreLabel: 'ריצות קודמות',
+    });
+    return page(200, title, `${botListLink}${results}`, Boolean(next));
   } catch (error) {
     logger.logError(error);
     return page(503, heading, '<p>רשימת הריצות אינה זמינה כרגע. נסו לטעון את הדף שוב בהמשך.</p>');
@@ -177,16 +205,18 @@ export async function main(event: {
     const [visible, { botId, botName }] = await Promise.all([
       visibleActions(actions), resolveRunBot(runId, actionBotName, tableName),
     ]);
-    const content = visible.length
-      ? `<ul>${visible.map(listItem).join('')}</ul>`
-      : '<p>אין פעולות זמינות בעמוד הזה. פעולות עשויות להופיע בהמשך הריצה.</p>';
     const botLink = isBotId(botId) ? `<a href="/bots/${encodeURIComponent(botId)}">ריצות הבוט</a>` : '';
     const navigation = `<nav>${botLink}<a href="/runs">כל הריצות</a></nav>`;
-    const previousLink = cursor ? `<a href="/run/${runId}">לראש הרשימה</a>` : '';
-    const nextLink = next ? `<a href="?cursor=${encodeURIComponent(next)}">עוד פעולות</a>` : '';
-    const pagination = previousLink || nextLink ? `<nav>${previousLink}${nextLink}</nav>` : '';
+    const results = scrollResults({
+      id: 'action-list',
+      items: visible.map(listItem),
+      emptyMessage: 'אין פעולות זמינות להצגה. פעולות עשויות להופיע בהמשך הריצה.',
+      next,
+      moreLabel: 'עוד פעולות',
+      previousLink: cursor ? `<a href="/run/${runId}">לראש הרשימה</a>` : undefined,
+    });
     const title = botName ? `${escapeHtml(botName)} · ${heading}` : heading;
-    return page(200, title, `${navigation}${content}${pagination}`);
+    return page(200, title, `${navigation}${results}`, Boolean(next));
   } catch (error) {
     logger.logError(error);
     return page(503, heading, '<p>רשימת הפעולות אינה זמינה כרגע. נסו לטעון את הדף שוב בהמשך.</p>');
