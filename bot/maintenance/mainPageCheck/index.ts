@@ -74,7 +74,7 @@ async function checkMainPage(api: IWikiApi, now: Date, dryRun: boolean) {
   })).filter(({ slots }) => slots.length);
 
   const page = await api.getPage(LOG_PAGE);
-  const { content, revid } = contentFromPage(page);
+  const { content, revid } = page.revisions?.length ? contentFromPage(page) : {};
   if (!('missing' in page) && (content === undefined || revid === undefined)) {
     throw new Error(`No revision returned for ${LOG_PAGE}`);
   }
