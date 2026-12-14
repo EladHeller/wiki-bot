@@ -34,12 +34,10 @@ export default async function collectMarketValues(tickers: string[], old: Record
   });
   const feedCount = primary.size;
   const unpriced = usListings.filter(({ id }) => !primary.has(id));
-  const needsClose = usListings.filter(({ id }) => primary.has(id));
-
   let rateLimited = false;
-  async function fetchQuotes(listings: typeof candidates, signal: AbortSignal) {
-    if (!bulk) return;
-    await promiseSequence(8, listings.map((listing) => async () => {
+  if (bulk) {
+    const signal = AbortSignal.any([primaryTimeout, AbortSignal.timeout(65_000)]);
+    await promiseSequence(8, unpriced.map((listing) => async () => {
       if (signal.aborted || rateLimited) return;
       try {
         const value = await fetchClosingQuote(listing.symbol, bulk.get(listing.symbol), signal);
@@ -51,15 +49,11 @@ export default async function collectMarketValues(tickers: string[], old: Record
     }));
   }
 
-  const [google] = await Promise.all([
-    fetchQuotes(unpriced, AbortSignal.any([primaryTimeout, AbortSignal.timeout(65_000)]))
-      .then(() => fetchGoogleValues(candidates.filter(({ id }) => !primary.has(id)), deadline))
-      .catch((error) => {
-        logger.logWarning(`Google Finance browser unavailable: ${String(error)}`);
-        return new Map<string, MarketValue>();
-      }),
-    fetchQuotes(needsClose, primaryTimeout),
-  ]);
+  const google = await fetchGoogleValues(candidates.filter(({ id }) => !primary.has(id)), deadline)
+    .catch((error) => {
+      logger.logWarning(`Google Finance browser unavailable: ${String(error)}`);
+      return new Map<string, MarketValue>();
+    });
   console.log(`Market values: ${primary.size} StocksScores (${feedCount} bulk), ${google.size} Google Finance, ${tickers.length} tickers`);
   return new Map([...primary, ...google]);
 }

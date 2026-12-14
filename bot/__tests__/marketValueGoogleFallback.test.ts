@@ -31,11 +31,11 @@ const html = (quote = `Closed: ${day} · USD`, price = '$338.65', amount = '5.08
 );
 
 describe('google Finance fallback', () => {
-  it('validates exchange, takes the regular-session price and resolves local dates', () => {
+  it('validates exchange and resolves local dates', () => {
     expect(readGoogleQuote(html(), `${base}AAPL:NASDAQ`, aapl, now)).toStrictEqual({
-      marketCap: '5.08 [[טריליון]]', currency: 'USD', day: '2026-12-11', close: 338.65,
+      marketCap: '5.08 [[טריליון]]', currency: 'USD', day: '2026-12-11',
     });
-    expect(readGoogleQuote(html(), `${base}AAPL:NASDAQ`, unknown, now)?.close).toBe(338.65);
+    expect(readGoogleQuote(html(), `${base}AAPL:NASDAQ`, unknown, now)?.marketCap).toBe('5.08 [[טריליון]]');
   });
 
   it.each([
@@ -52,13 +52,13 @@ describe('google Finance fallback', () => {
     expect(readGoogleQuote(body, link, spec, now)).toBeUndefined();
   });
 
-  it('rejects an invalid timestamp and does not treat an intraday quote as a closing price', () => {
+  it('resolves dates across time zone and year boundaries without using the share price', () => {
     const link = `${base}AAPL:NASDAQ`;
 
-    expect(readGoogleQuote(html('Dec 14, 12:30:00 AM GMT+5:30 · USD'), link, aapl, now)?.close).toBeUndefined();
+    expect(readGoogleQuote(html('Dec 14, 12:30:00 AM GMT+5:30 · USD'), link, aapl, now)?.day).toBe('2026-12-14');
     expect(readGoogleQuote(html('Dec 12, 7:00:00 AM GMT-3:30 · USD'), link, aapl, now)?.day).toBe('2026-12-12');
-    expect(readGoogleQuote(html().replace('N6SYTe', 'unknown'), link, aapl, now)?.close).toBeUndefined();
-    expect(readGoogleQuote(html(`Closed: ${day} · USD`, 'unknown'), link, aapl, now)?.close).toBeUndefined();
+    expect(readGoogleQuote(html(`Closed: ${day} · USD`, 'unknown'), link, aapl, now)?.marketCap)
+      .toBe('5.08 [[טריליון]]');
 
     const january = new Date('2027-01-01T12:00:00Z');
 
@@ -77,7 +77,7 @@ describe('google Finance fallback', () => {
     const result = await fetchGoogleValues([aapl, unknown, aapl], AbortSignal.timeout(15_000));
 
     expect(result.size).toBe(1);
-    expect(result.get(aapl.id)?.close).toBe(338.65);
+    expect(result.get(aapl.id)?.marketCap).toBe('5.08 [[טריליון]]');
     expect(goto).toHaveBeenCalledTimes(2);
     expect(goto.mock.calls[1][0]).toBe('https://www.google.com/finance?q=AAPL&hl=en');
     expect(close).toHaveBeenCalledWith();

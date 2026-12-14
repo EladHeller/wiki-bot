@@ -47,12 +47,7 @@ export function readGoogleQuote(
     }
     if (!Number.isFinite(+quoteDate)) return undefined;
     const day = new Date(+quoteDate + offset).toISOString().slice(0, 10);
-    const regularPrice = quoteTime?.parentElement?.querySelector('.N6SYTe')?.textContent ?? '';
-    const price = Number(regularPrice.match(/\d[\d,]*(?:\.\d+)?/)?.[0].replaceAll(',', ''));
-    const close = (match[1] || day < localNow.toISOString().slice(0, 10)) && price > 0 ? price : undefined;
-    return {
-      marketCap: marketCap.number, currency: marketCap.currency, day, close,
-    };
+    return { marketCap: marketCap.number, currency: marketCap.currency, day };
   } finally {
     window.close();
   }

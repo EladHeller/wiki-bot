@@ -1,15 +1,16 @@
 # US market value migration
 
-The data template keeps its existing ticker keys and the shared `timestamp` key for compatibility.
-Each ticker now also supports `/date`, `/close` and `/close-date`. The wrapper exposes these as
-`field=date`, `field=close` and `field=close-date`. The default still displays market capitalization.
+Use the ticker as the first parameter. Add `תאריך` as the second parameter to retrieve that ticker's market-cap date.
 
-The migration seeds per-ticker market-cap dates from the existing shared date, installs the compatible
-wrapper, and rewrites paired date calls in articles to use the stock's ID. It leaves existing close
-prices and dates intact. The bot fills in a closing price only when it can associate the regular-session
-price with a trading date. For reliable bulk snapshots taken after the verified US session,
-the bot can update the market cap while retrieving each security's closing quote in parallel
-with Google Finance. A failed lookup preserves the preceding values and dates.
+```wikitext
+{{שווי שוק חברה בורסאית (ארצות הברית)|AAPL}}
+{{שווי שוק חברה בורסאית (ארצות הברית)|AAPL|תאריך}}
+```
+
+The migration seeds missing per-ticker dates from the existing shared date, installs the wrapper,
+then converts article transclusions to the positional syntax. The wrapper accepts the old named syntax
+for any transclusions still awaiting migration. The data template stores market caps and their dates,
+and the bot preserves the preceding values and dates when a lookup fails.
 
 ## Preview and apply
 

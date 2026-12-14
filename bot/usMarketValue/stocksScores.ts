@@ -74,7 +74,6 @@ export function parseClosingQuote(symbol: string, quote: Quote | undefined, bulk
     marketCap,
     currency: 'USD',
     day: new Date(timestamp).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }),
-    close,
   };
 }
 
