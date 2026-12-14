@@ -4,6 +4,29 @@ import {
 import WikiApi from '../wiki/WikiApi';
 import BaseWikiApiMock from '../../testConfig/mocks/baseWikiApi.mock';
 
+describe('wiki API parsing', () => {
+  it('reads rendered HTML for a page and can render supplied wikitext in that page context', async () => {
+    const base = BaseWikiApiMock();
+    base.request.mockResolvedValue({ parse: { text: { '*': '<p>Rendered</p>' } } });
+    const api = WikiApi(base);
+    await expect(api.getParsedContent('עמוד ראשי')).resolves.toBe('<p>Rendered</p>');
+    await expect(api.getParsedContent('עמוד ראשי', '{{Test|value}}')).resolves.toBe('<p>Rendered</p>');
+
+    expect(base.request).toHaveBeenNthCalledWith(
+      1,
+      `?action=parse&format=json&prop=text&page=${encodeURIComponent('עמוד ראשי')}`,
+      undefined,
+      undefined,
+    );
+    expect(base.request).toHaveBeenNthCalledWith(
+      2,
+      '?action=parse&format=json&prop=text',
+      'post',
+      new URLSearchParams({ title: 'עמוד ראשי', text: '{{Test|value}}', contentmodel: 'wikitext' }),
+    );
+  });
+});
+
 describe('wiki API search pagination', () => {
   it('requests a stable title order and preserves all search batches', async () => {
     const baseWikiApi = BaseWikiApiMock();

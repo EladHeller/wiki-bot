@@ -634,6 +634,25 @@ Resources:
             Name: usurped-domains-scheduler
             Enabled: false
 
+  MainPageCheckFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: main-page-check-function
+      Handler: dist/maintenance/mainPageCheck/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
+      ReservedConcurrentExecutions: 1
+      Timeout: 60
+      MemorySize: 256
+      Events:
+        Evening:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: cron(0 20 ? * * *)
+            ScheduleExpressionTimezone: Asia/Jerusalem
+            FlexibleTimeWindow:
+              Mode: 'OFF'
+
   RunHistoryTable:
     Type: AWS::DynamoDB::Table
     DeletionPolicy: Retain
