@@ -59,17 +59,22 @@ describe('uS market value migration', () => {
     expect(() => migrateMarketValueData('wrong page')).toThrow('Missing market-value switch');
   });
 
-  it('documents the two positional calls and accepts legacy calls while articles are migrated', () => {
+  it('documents the two positional calls and the sources', () => {
     const wrapper = migrateWrapper(oldWrapper);
 
     expect(wrapper).toContain('StocksScores');
     expect(wrapper).toContain(`${ticker('META')} (${date('META')})`);
-    expect(wrapper).toContain('<includeonly>{{#switch: {{{2|{{{field|}}}}}}');
-    expect(wrapper).toContain(`|תאריך\n|date={{${dataTitle}|ID={{{1|{{{ID|}}}}}}/date}}`);
-    expect(wrapper).toContain(`|={{${dataTitle}|ID={{{1|{{{ID|}}}}}}}}`);
     expect(wrapper).not.toContain('/close');
     expect(migrateWrapper(wrapper)).toBe(wrapper);
     expect(() => migrateWrapper('wrong page')).toThrow('unexpected includeonly block');
+  });
+
+  it('accepts legacy calls while articles are migrated', () => {
+    const wrapper = migrateWrapper(oldWrapper);
+
+    expect(wrapper).toContain('<includeonly>{{#switch: {{{2|{{{field|}}}}}}');
+    expect(wrapper).toContain(`|תאריך\n|date={{${dataTitle}|ID={{{1|{{{ID|}}}}}}/date}}`);
+    expect(wrapper).toContain(`|={{${dataTitle}|ID={{{1|{{{ID|}}}}}}}}`);
   });
 
   it('pairs date calls in their own infobox and preserves unrelated text', () => {

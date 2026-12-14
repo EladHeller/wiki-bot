@@ -75,6 +75,7 @@ describe('uS market value source orchestration', () => {
     const snapshot = { symbol: 'AAPL', createdAt: '2026-12-12T00:00:00Z' };
     jest.mocked(fetchBulk).mockResolvedValue(new Map([['AAPL', snapshot]]));
     jest.mocked(parseBulkMarketValue).mockReturnValueOnce(value);
+
     await expect(collectMarketValues(['AAPL', 'MISSING'], {})).resolves.toStrictEqual(new Map([['AAPL', value]]));
 
     expect(fetchClosingQuote).toHaveBeenCalledTimes(1);
