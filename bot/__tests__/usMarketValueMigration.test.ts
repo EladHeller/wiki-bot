@@ -9,11 +9,13 @@ import {
 } from '../usMarketValue/templateData';
 import { WikiPage } from '../types';
 
-const ticker = (id: string) => `{{${templateName}|ID=${id}}}`;
-const date = (id: string) => `{{${templateName}|ID=${id}|field=date}}`;
+const legacy = (id: string) => `{{${templateName}|ID=${id}}}`;
+const ticker = (id: string) => `{{${templateName}|${id}}}`;
+const date = (id: string) => `{{${templateName}|${id}|תאריך}}`;
 const oldData = '{{#switch: {{{ID}}}|PANDORA=old|BRK.A=old|NYSE:CAT=old|timestamp=4 בדצמבר 2026|#default=}}';
-const oldWrapper = `<noinclude>הנתונים נלקחים מאתר [[גוגל פיננסים]].</noinclude><includeonly>{{${dataTitle}|ID={{{ID}}}}}</includeonly>`;
-const oldArticle = `{{חברה מסחרית|שווי=${ticker('CAT')}|תאריך שווי שוק=${ticker('timestamp')}}}`;
+const docs = `הנתונים נלקחים מאתר [[גוגל פיננסים]].\n* '''ID''' - סימול המניה. לקבלת תאריך עדכון הנתונים יש להעביר את הערך timestamp.\n${legacy('META')} (${legacy('timestamp')})`;
+const oldWrapper = `<noinclude>${docs}</noinclude><includeonly>{{${dataTitle}|ID={{{ID}}}}}</includeonly>`;
+const oldArticle = `{{חברה מסחרית|שווי=${legacy('CAT')}|תאריך שווי שוק=${legacy('timestamp')}}}`;
 const newArticle = `{{חברה מסחרית|שווי=${ticker('NYSE:CAT')}|תאריך שווי שוק=${date('NYSE:CAT')}}}`;
 
 function page(title: string, content: string) {
@@ -57,25 +59,33 @@ describe('uS market value migration', () => {
     expect(() => migrateMarketValueData('wrong page')).toThrow('Missing market-value switch');
   });
 
-  it('adds closing fields to the wrapper while keeping the old include and documenting the sources', () => {
+  it('documents the two positional calls and the sources', () => {
     const wrapper = migrateWrapper(oldWrapper);
 
     expect(wrapper).toContain('StocksScores');
-    expect(wrapper).toContain(`|close={{${dataTitle}|ID={{{ID}}}/close}}`);
-    expect(wrapper).toContain(`|#default={{${dataTitle}|ID={{{ID}}}}}`);
+    expect(wrapper).toContain(`${ticker('META')} (${date('META')})`);
+    expect(wrapper).not.toContain('/close');
     expect(migrateWrapper(wrapper)).toBe(wrapper);
     expect(() => migrateWrapper('wrong page')).toThrow('unexpected includeonly block');
   });
 
+  it('accepts legacy calls while articles are migrated', () => {
+    const wrapper = migrateWrapper(oldWrapper);
+
+    expect(wrapper).toContain('<includeonly>{{#switch: {{{2|{{{field|}}}}}}');
+    expect(wrapper).toContain(`|תאריך\n|date={{${dataTitle}|ID={{{1|{{{ID|}}}}}}/date}}`);
+    expect(wrapper).toContain(`|={{${dataTitle}|ID={{{1|{{{ID|}}}}}}}}`);
+  });
+
   it('pairs date calls in their own infobox and preserves unrelated text', () => {
-    const input = `<!--${ticker('timestamp')}--> <nowiki>${ticker('timestamp')}</nowiki> `
-      + `${oldArticle} {{חברה מסחרית|שווי=${ticker('BRK-A')}|תאריך=${ticker('timestamp')}}}`;
+    const input = `<!--${legacy('timestamp')}--> <nowiki>${legacy('timestamp')}</nowiki> `
+      + `${oldArticle} {{חברה מסחרית|שווי=${legacy('BRK-A')}|תאריך=${legacy('timestamp')}}}`;
     const available = new Set(['NYSE:CAT', 'BRK.A']);
     const { after, skipped, missing } = migrateArticle(input, 'Test', available);
 
     expect(after).toBe(input.replace(oldArticle, newArticle)
       .replace(
-        `שווי=${ticker('BRK-A')}|תאריך=${ticker('timestamp')}`,
+        `שווי=${legacy('BRK-A')}|תאריך=${legacy('timestamp')}`,
         `שווי=${ticker('BRK.A')}|תאריך=${date('BRK.A')}`,
       ));
     expect(skipped).toStrictEqual([]);
@@ -83,17 +93,30 @@ describe('uS market value migration', () => {
     expect(migrateArticle(after, 'Test', available).after).toBe(after);
   });
 
+  it('converts a named per-ticker date and pairs a shared date with an already migrated value', () => {
+    const input = `${ticker('AAPL')} (${legacy('timestamp')}) {{${templateName}|ID=AAPL|field=date}}`;
+
+    expect(migrateArticle(input, 'Test', new Set(['AAPL'])).after)
+      .toBe(`${ticker('AAPL')} (${date('AAPL')}) ${date('AAPL')}`);
+  });
+
+  it('leaves unspecified, dynamic and unsupported fields alone', () => {
+    const input = `{{${templateName}}} {{${templateName}|ID={{foo}}}} {{${templateName}|ID=AAPL|field=close}}`;
+
+    expect(migrateArticle(input, 'Test', new Set(['AAPL'])).after).toBe(input);
+  });
+
   it('reports unknown and ambiguous tickers without guessing between multiple candidates', () => {
-    const input = `${ticker('AMZN')} (${ticker('timestamp')})`;
+    const input = `${legacy('AMZN')} (${legacy('timestamp')})`;
 
     expect(migrateArticle(input, 'Test', new Set())).toStrictEqual({
       after: `${ticker('AMZN')} (${date('AMZN')})`, skipped: [], missing: ['AMZN'],
     });
 
-    const ambiguous = `${ticker('AMZN')} ${ticker('MSFT')} ${ticker('timestamp')}`;
+    const ambiguous = `${legacy('AMZN')} ${legacy('MSFT')} ${legacy('timestamp')}`;
 
     expect(migrateArticle(ambiguous, 'Test', new Set(['AMZN', 'MSFT'])).skipped).toStrictEqual(['ambiguous ticker']);
-    expect(migrateArticle(ticker('timestamp'), 'Test', new Set()).skipped).toStrictEqual(['no ticker']);
+    expect(migrateArticle(legacy('timestamp'), 'Test', new Set()).skipped).toStrictEqual(['no ticker']);
   });
 
   it('previews without writing and applies in dependency order using exact revisions', async () => {
@@ -131,10 +154,10 @@ describe('uS market value migration', () => {
     const api = migrationApi();
     api.getArticlesWithTemplate = async function* getArticlesWithTemplate() {
       yield [
-        page('Unknown', `${ticker('AMZN')} (${ticker('timestamp')})`),
-        page('Ambiguous', ticker('timestamp')),
-        page('No date', ticker('CAT:NYSE')),
-        page('Bare data key', ticker('PANDORA:CPH')),
+        page('Unknown', `${legacy('AMZN')} (${legacy('timestamp')})`),
+        page('Ambiguous', legacy('timestamp')),
+        page('No date', legacy('CAT:NYSE')),
+        page('Bare data key', legacy('PANDORA:CPH')),
         page('Already migrated', date('NYSE:CAT')),
       ];
     };
@@ -146,17 +169,41 @@ describe('uS market value migration', () => {
     expect(output).toHaveBeenLastCalledWith(JSON.stringify(result));
   });
 
-  it('stores aliases and leaves prior closing prices intact when the quote lacks one', () => {
-    const data = '{{#switch: {{{ID}}}|SWHC/close=old price|SWHC/close-date=old date}}';
-    const preview = updateMarketValueData(data, new Map([
+  it('drops obsolete closing-price keys even if a date is added in the same migration', () => {
+    const data = '{{#switch: {{{ID}}}|AAPL=old|AAPL/close=123|timestamp=4 בדצמבר 2026}}';
+
+    expect(readData(migrateMarketValueData(data)).values).toStrictEqual({
+      AAPL: 'old', 'AAPL/date': '4 בדצמבר 2026', timestamp: '4 בדצמבר 2026',
+    });
+  });
+
+  it('removes closing-price dates without dropping any existing market-cap dates', () => {
+    const data = '{{#switch: {{{ID}}}|AAPL=old|AAPL/date=4 בדצמבר 2026|AAPL/close-date=3 בדצמבר 2026}}';
+
+    expect(readData(migrateMarketValueData(data)).values).toStrictEqual({
+      AAPL: 'old', 'AAPL/date': '4 בדצמבר 2026',
+    });
+  });
+
+  it('copies a legacy ticker alias without inventing a date when none is recorded', () => {
+    const data = '{{#switch: {{{ID}}}|SWHC=old}}';
+
+    expect(readData(migrateMarketValueData(data)).values).toStrictEqual({ SWHC: 'old', SWBI: 'old' });
+  });
+
+  it('stores the stock value and date for both aliases', () => {
+    const data = '{{#switch: {{{ID}}}|#default=}}';
+    const result = updateMarketValueData(data, new Map([
       ['SWHC', { currency: 'USD', day: '2026-12-11', marketCap: '5 [[מיליון]]' }],
     ]));
 
-    expect(readData(preview.content).values).toMatchObject({
+    expect(readData(result.content).values).toStrictEqual({
       SWHC: '5 [[מיליון]] [[דולר אמריקאי|דולר]]',
       SWBI: '5 [[מיליון]] [[דולר אמריקאי|דולר]]',
-      'SWHC/close': 'old price',
-      'SWHC/close-date': 'old date',
+      'SWHC/date': '11 בדצמבר 2026',
+      'SWBI/date': '11 בדצמבר 2026',
+      timestamp: '11 בדצמבר 2026',
+      '#default': '',
     });
   });
 });

@@ -23,7 +23,7 @@ const { getTemplateKeyValueData, findTemplate } = await import('../wiki/newTempl
 
 const template = 'תבנית:שווי שוק חברה בורסאית (ארצות הברית)/נתונים';
 const value: MarketValue = {
-  marketCap: '1 [[מיליארד]]', currency: 'USD', day: '2026-09-22', close: 30,
+  marketCap: '1 [[מיליארד]]', currency: 'USD', day: '2026-09-22',
 };
 const apple = { title: 'AAPL' } as WikiPage;
 const microsoft = { title: 'MSFT' } as WikiPage;
@@ -63,12 +63,8 @@ describe('usMarketValue', () => {
       expect(content).toMatch(/^before .* after$/s);
       expect(getTemplateKeyValueData(findTemplate(content, '#switch: {{{ID}}}', template))).toStrictEqual({
         AAPL: '1 [[מיליארד]] [[דולר אמריקאי|דולר]]',
-        'AAPL/close': '30 [[דולר אמריקאי|דולר]]',
-        'AAPL/close-date': '22 בספטמבר 2026',
         'AAPL/date': '22 בספטמבר 2026',
         MSFT: '1 [[מיליארד]] [[דולר אמריקאי|דולר]]',
-        'MSFT/close': '30 [[דולר אמריקאי|דולר]]',
-        'MSFT/close-date': '22 בספטמבר 2026',
         'MSFT/date': '22 בספטמבר 2026',
         timestamp: '22 בספטמבר 2026',
         '#default': '',

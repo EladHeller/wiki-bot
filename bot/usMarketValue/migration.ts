@@ -1,5 +1,5 @@
 import { contentFromPage } from '../utilities';
-import { getTemplateData } from '../wiki/newTemplateParser';
+import { getTemplateData, templateFromArrayData } from '../wiki/newTemplateParser';
 import { IWikiApi } from '../wiki/WikiApi';
 import { parseWikiStructures } from '../wiki/WikiParser';
 import {
@@ -11,7 +11,7 @@ type Change = { title: string; revid: number; before: string; after: string };
 
 const legacyCall = `{{${dataTitle}|ID={{{ID}}}}}`;
 const include = `<includeonly>${legacyCall}</includeonly>`;
-const upgraded = [
+const previousUpgrade = [
   '<includeonly>{{#switch: {{{field|marketCap}}}',
   `|date={{${dataTitle}|ID={{{ID}}}/date}}`,
   `|close={{${dataTitle}|ID={{{ID}}}/close}}`,
@@ -19,26 +19,49 @@ const upgraded = [
   `|#default=${legacyCall}`,
   '}}</includeonly>',
 ].join('\n');
+const idParam = '{{{1|{{{ID|}}}}}}';
+const readValue = (suffix = '') => `{{${dataTitle}|ID=${idParam}${suffix}}}`;
+const upgraded = [
+  '<includeonly>{{#switch: {{{2|{{{field|}}}}}}',
+  '|תאריך',
+  `|date=${readValue('/date')}`,
+  '|marketCap',
+  `|=${readValue()}`,
+  '}}</includeonly>',
+].join('\n');
+const dateParam = 'תאריך';
+
+function marketValueCall(name: string, id: string, date: boolean) {
+  return templateFromArrayData(date ? [id, dateParam] : [id], name);
+}
+
+const previousDoc = [
+  '* \'\'\'ID\'\'\' - סימול המניה.',
+  '* \'\'\'field\'\'\' - הנתון המבוקש. ברירת המחדל היא שווי שוק. '
+    + '<code>date</code> מחזיר את תאריך שווי השוק של המניה, <code>close</code> את מחיר הסגירה ו־'
+    + '<code>close-date</code> את תאריך מחיר הסגירה.',
+  '* הקריאה עם <code>ID=timestamp</code> מחזירה את התאריך הכללי הישן.',
+].join('\n');
+const legacyDoc = '* \'\'\'ID\'\'\' - סימול המניה. לקבלת תאריך עדכון הנתונים יש להעביר את הערך timestamp.';
+const positionalDoc = [
+  '* הפרמטר הראשון הוא סימול המניה.',
+  '* כדי לקבל את תאריך שווי השוק של המניה, יש להעביר <code>תאריך</code> כפרמטר שני.',
+].join('\n');
 
 export function migrateWrapper(content: string): string {
-  if (!content.includes(include) && !content.includes(upgraded)) {
+  const oldInclude = [include, previousUpgrade, upgraded].find((block) => content.includes(block));
+  if (!oldInclude) {
     throw new Error('The market-cap wrapper has an unexpected includeonly block');
   }
-  return content.replace(include, () => upgraded)
+  return content.replace(oldInclude, () => upgraded)
     .replace(
       'הנתונים נלקחים מאתר [[גוגל פיננסים]].',
       'נתוני המניות נלקחים מ־StocksScores ומ־[[גוגל פיננסים]].',
     )
-    .replace(
-      '* \'\'\'ID\'\'\' - סימול המניה. לקבלת תאריך עדכון הנתונים יש להעביר את הערך timestamp.',
-      [
-        '* \'\'\'ID\'\'\' - סימול המניה.',
-        '* \'\'\'field\'\'\' - הנתון המבוקש. ברירת המחדל היא שווי שוק. '
-          + '<code>date</code> מחזיר את תאריך שווי השוק של המניה, <code>close</code> את מחיר הסגירה ו־'
-          + '<code>close-date</code> את תאריך מחיר הסגירה.',
-        '* הקריאה עם <code>ID=timestamp</code> מחזירה את התאריך הכללי הישן.',
-      ].join('\n'),
-    );
+    .replace(previousDoc, positionalDoc)
+    .replace(legacyDoc, positionalDoc)
+    .replaceAll(`{{${templateName}|ID=META}}`, marketValueCall(templateName, 'META', false))
+    .replaceAll(`{{${templateName}|ID=timestamp}}`, marketValueCall(templateName, 'META', true));
 }
 
 const exchanges = new Set(['NYSE', 'NASDAQ', 'NYSEAMERICAN', 'NYSEARCA', 'OTCMKTS', 'EPA', 'TYO', 'SHA']);
@@ -63,24 +86,27 @@ export function migrateArticle(content: string, title: string, available: Readon
   const templates = parseWikiStructures(content, 0, title).filter(({ type }) => type === 'template');
   const calls = templates.flatMap(({ start, end }) => {
     const invocation = content.slice(start, end);
-    const name = invocation.slice(2, invocation.indexOf('|')).trim();
+    const name = invocation.slice(2, -2).split('|', 1)[0].trim();
     const normalized = name.replaceAll('_', ' ').replace(/^תבנית\s*:\s*/, '');
     if (normalized !== templateName) return [];
-    const { keyValueData } = getTemplateData(invocation, name, title);
-    const id = keyValueData?.ID;
-    if (!id || keyValueData.field || (!isTickerKey(id) && id !== 'timestamp')) return [];
+    const { arrayData, keyValueData } = getTemplateData(invocation, name, title);
+    const [positionalId, positionalField] = arrayData ?? [];
+    const id = positionalId ?? keyValueData?.ID;
+    const field = positionalField ?? keyValueData?.field;
+    if (!id || (!isTickerKey(id) && id !== 'timestamp')) return [];
+    if (field && ![dateParam, 'date', 'marketCap'].includes(field)) return [];
     const enclosing = templates.find((candidate) => candidate.start < start && candidate.end >= end);
     return [{
-      id, name, start, end, parent: enclosing?.start,
+      id, name, start, end, parent: enclosing?.start, field,
     }];
   });
-  const caps = calls.filter(({ id }) => id !== 'timestamp');
+  const caps = calls.filter(({ id, field }) => id !== 'timestamp' && (!field || field === 'marketCap'));
   const skipped: string[] = [];
-  const missing = [...new Set(caps.map(({ id }) => resolveTicker(id, available))
+  const missing = [...new Set(calls.filter(({ id }) => id !== 'timestamp').map(({ id }) => resolveTicker(id, available))
     .filter((id) => !available.has(id)))];
   const after = calls.sort((a, b) => b.start - a.start).reduce((text, target) => {
     let id = resolveTicker(target.id, available);
-    let field = '';
+    let date = target.field === dateParam || target.field === 'date';
     if (target.id === 'timestamp') {
       const nearby = caps.filter(({ parent }) => parent === target.parent);
       const possible = new Set((nearby.length ? nearby : caps).map((cap) => resolveTicker(cap.id, available)));
@@ -89,11 +115,9 @@ export function migrateArticle(content: string, title: string, available: Readon
         return text;
       }
       [id] = possible;
-      field = '|field=date';
-    } else if (id === target.id) {
-      return text;
+      date = true;
     }
-    return `${text.slice(0, target.start)}{{${target.name}|ID=${id}${field}}}${text.slice(target.end)}`;
+    return `${text.slice(0, target.start)}${marketValueCall(target.name, id, date)}${text.slice(target.end)}`;
   }, content);
   return { after, skipped, missing };
 }

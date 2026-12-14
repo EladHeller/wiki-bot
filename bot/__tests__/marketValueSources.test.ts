@@ -22,7 +22,7 @@ const {
 const { default: collectMarketValues } = await import('../usMarketValue/sources');
 
 const value = {
-  marketCap: '1 [[מיליארד]]', currency: 'USD' as const, day: '2026-12-11', close: 100,
+  marketCap: '1 [[מיליארד]]', currency: 'USD' as const, day: '2026-12-11',
 };
 const directory = new Map([['AAPL', 'NASDAQ']]);
 
@@ -71,29 +71,17 @@ describe('uS market value source orchestration', () => {
     expect(jest.mocked(fetchGoogleValues).mock.calls[0][0]).toHaveLength(tickers.length);
   });
 
-  it('uses bulk coverage while dated prices are pending and starts Google without waiting for them', async () => {
+  it('skips individual quote lookups for stocks covered by the bulk feed', async () => {
     const snapshot = { symbol: 'AAPL', createdAt: '2026-12-12T00:00:00Z' };
-    const cap = { marketCap: value.marketCap, currency: value.currency, day: value.day };
     jest.mocked(fetchBulk).mockResolvedValue(new Map([['AAPL', snapshot]]));
-    jest.mocked(parseBulkMarketValue).mockReturnValueOnce(cap);
-    const closingPrice = Promise.withResolvers<typeof value>();
-    const details = new Map([['AAPL', closingPrice.promise]]);
-    jest.mocked(fetchClosingQuote).mockImplementation(async (symbol) => details.get(symbol));
-    const google = Promise.withResolvers<void>();
-    jest.mocked(fetchGoogleValues).mockImplementation(async () => {
-      google.resolve();
-      return new Map();
-    });
-    const run = collectMarketValues(['AAPL', 'MISSING'], {});
+    jest.mocked(parseBulkMarketValue).mockReturnValueOnce(value);
 
-    await google.promise;
+    await expect(collectMarketValues(['AAPL', 'MISSING'], {})).resolves.toStrictEqual(new Map([['AAPL', value]]));
 
+    expect(fetchClosingQuote).toHaveBeenCalledTimes(1);
+    expect(fetchClosingQuote).toHaveBeenCalledWith('MISSING', undefined, expect.any(AbortSignal));
     expect(fetchGoogleValues).toHaveBeenCalledWith([
       expect.objectContaining({ id: 'MISSING' }),
     ], expect.any(AbortSignal));
-
-    closingPrice.resolve(value);
-
-    await expect(run).resolves.toStrictEqual(new Map([['AAPL', value]]));
   });
 });

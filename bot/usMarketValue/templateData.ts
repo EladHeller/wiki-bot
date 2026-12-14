@@ -16,7 +16,6 @@ export type MarketValue = {
   marketCap: string;
   currency: CurrencyCode;
   day: string;
-  close?: number;
 };
 
 export function alternateId(ticker: string): string | undefined {
@@ -75,10 +74,6 @@ export function updateMarketValueData(content: string, updates: ReadonlyMap<stri
     ids.forEach((id) => {
       next[id] = `${update.marketCap} ${currency}`;
       next[`${id}/date`] = date;
-      if (update.close != null) {
-        next[`${id}/close`] = `${update.close.toLocaleString('en-US', { maximumFractionDigits: 8 })} ${currency}`;
-        next[`${id}/close-date`] = date;
-      }
     });
     applied += 1;
   });
@@ -93,14 +88,16 @@ export function updateMarketValueData(content: string, updates: ReadonlyMap<stri
 
 export function migrateMarketValueData(content: string): string {
   const { markup, values } = readData(content);
-  const next = { ...values };
+  const next = Object.fromEntries(Object.entries(values).filter(([key]) => !/\/close(?:-date)?$/.test(key)));
   Object.keys(values).filter(isTickerKey).forEach((id) => {
     if (values.timestamp) next[`${id}/date`] ??= values.timestamp;
     const alias = alternateId(id);
     if (!alias || Object.hasOwn(values, alias)) return;
-    ['', '/date', '/close', '/close-date'].forEach((suffix) => {
+    ['', '/date'].forEach((suffix) => {
       if (Object.hasOwn(next, `${id}${suffix}`)) next[`${alias}${suffix}`] ??= next[`${id}${suffix}`];
     });
   });
-  return Object.keys(next).length > Object.keys(values).length ? writeData(content, markup, next) : content;
+  const changed = Object.keys(next).length !== Object.keys(values).length
+    || Object.keys(next).some((key) => !Object.hasOwn(values, key));
+  return changed ? writeData(content, markup, next) : content;
 }

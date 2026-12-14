@@ -37,7 +37,7 @@ describe('uS market quote providers', () => {
 
   it('uses a matching bulk snapshot and the regular close, not the after-hours quote', () => {
     expect(parseClosingQuote('AAPL', quote, bulk)).toStrictEqual({
-      marketCap: '4.92 [[טריליון]]', currency: 'USD', day: '2026-12-11', close: 338.65,
+      marketCap: '4.92 [[טריליון]]', currency: 'USD', day: '2026-12-11',
     });
 
     const earlier = { ...bulk, createdAt: '2026-12-10T00:00:00Z' };
@@ -104,7 +104,7 @@ describe('uS market quote providers', () => {
 
     const close = await fetchClosingQuote('AAPL', parsed.get('AAPL'), signal);
 
-    expect([parsed.size, close?.close]).toStrictEqual([1, 338.65]);
+    expect([parsed.size, close?.marketCap]).toStrictEqual([1, '4.92 [[טריליון]]']);
     await expect(fetchClosingQuote('MISSING', undefined, signal)).resolves.toBeUndefined();
     await expect(fetchClosingQuote('AAPL', undefined, signal)).rejects.toBeInstanceOf(StocksScoresRateLimitError);
     await expect(fetchBulk(signal)).rejects.toThrow('HTTP 503');
