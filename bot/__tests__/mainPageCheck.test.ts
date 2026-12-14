@@ -20,6 +20,8 @@ const image = 'ויקיפדיה:תמונה מומלצת/הוספה למומלצ�
 const pageSources: Record<string, string> = {
   'תבנית:אחראי הידעת?': '[[משתמש:חמויישה]] ו[[משתמש:Tomer T]] ([[שיחת משתמש:Other|שיחה]])',
   'תבנית:אחראי על הערכים המומלצים': '<noinclude>[[משתמש:Other]]</noinclude>{{א|Politheory|פוליתאורי}} ו[[משתמש:ניב]]',
+  [didYouKnow]: 'Existing discussion',
+  [featuredArticle]: 'Existing discussion',
   [quote]: '* אחראית המיזם: [[משתמשת:Daryag|דריה]]\n== הצעה ==\n[[משתמש:Other]]',
   [image]: "'''אחראי המיזם: [[משתמש:Daryag|דריה]] {{*}} [[משתמש:Tomer T|תומר]]'''",
 };
@@ -75,7 +77,7 @@ describe('main page check', () => {
     expect(report.notices[0].notice).toContain('[[משתמש:חמויישה|חמויישה]], [[משתמש:Tomer T|Tomer T]]');
     expect(report.notices[0].notice).toContain('[[:תבנית:הידעת? 3 בינואר 2027|3 בינואר 2027]]. ~~~~');
     expect(edit.mock.calls).toStrictEqual(report.notices.map(({ discussion, notice }) => (
-      [discussion, 'התראה על תוכן חסר בעמוד הראשי', `${pageSources[discussion] ?? 'Existing discussion'}\n\n${notice}`, 42]
+      [discussion, 'התראה על תוכן חסר בעמוד הראשי', `${pageSources[discussion]}\n\n${notice}`, 42]
     )));
   });
 
