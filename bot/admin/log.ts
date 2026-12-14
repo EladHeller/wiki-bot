@@ -1,9 +1,11 @@
-import { getLocalDate } from '../utilities';
 import { findTemplates, getTemplateArrayData } from '../wiki/newTemplateParser';
 import { IWikiApi } from '../wiki/WikiApi';
-import { getParagraphContent, getUsersFromTagParagraph, Paragraph } from '../wiki/paragraphParser';
+import { getUsersFromTagParagraph, Paragraph } from '../wiki/paragraphParser';
 import { getInnerLinks } from '../wiki/wikiLinkParser';
+import { appendSignedLog, formatLogEntries, getLogTitleData } from '../wiki/runLog';
 import { ArticleLog } from './types';
+
+export { getLogTitleData } from '../wiki/runLog';
 
 const tagsPage = `משתמש:${process.env.BOT_NAME}/תיוג משתמשים`;
 
@@ -11,13 +13,6 @@ function isParagraphArray(logs: ArticleLog[] | Paragraph[]): logs is Paragraph[]
   const firstElement = logs[0];
 
   return firstElement && 'content' in firstElement && 'name' in firstElement;
-}
-
-function getContentFromLogs(logs: ArticleLog[]): string {
-  if (!logs.length) {
-    return '';
-  }
-  return `* ${logs.map(({ text }) => text).join('\n* ')}\n`;
 }
 
 function getContentFromNeedProtectLogs(logs: ArticleLog[]): string {
@@ -55,17 +50,6 @@ async function getUsersToTagFromSpecialPage(content?: string): Promise<string[]>
     return [];
   }
   return getUsersFromTagParagraph(content, 'פסקת תיוג');
-}
-
-function isNightRun(titleAndSummary: string, content?: string): boolean {
-  if (!content) {
-    return false;
-  }
-  const paragraph = getParagraphContent(content, titleAndSummary);
-  if (!paragraph) {
-    return false;
-  }
-  return true;
 }
 
 const REQUEST_PROTECTION_TEMPLATE_NAME = 'בקשת הגנה';
@@ -110,9 +94,9 @@ function parseLogs(
     return '';
   }
 
-  const successContent = getContentFromLogs(success);
-  const errorContent = `${errors.length ? `${subParagraphCode}שגיאות${subParagraphCode}\n` : ''}${getContentFromLogs(errors)}`;
-  const skippedContent = `${skipped.length ? `${subParagraphCode}דפים שדולגו${subParagraphCode}\n` : ''}${getContentFromLogs(skipped)}`;
+  const successContent = formatLogEntries(success);
+  const errorContent = `${errors.length ? `${subParagraphCode}שגיאות${subParagraphCode}\n` : ''}${formatLogEntries(errors)}`;
+  const skippedContent = `${skipped.length ? `${subParagraphCode}דפים שדולגו${subParagraphCode}\n` : ''}${formatLogEntries(skipped)}`;
   const needProtectionContent = `${needProtection.length ? `${subParagraphCode}דפים בעמוד הראשי שזקוקים להגנה${subParagraphCode}\n` : ''}${getContentFromNeedProtectLogs(needProtection)}`;
 
   return `${successContent}${errorContent}${skippedContent}${needProtectionContent}`;
@@ -120,17 +104,6 @@ function parseLogs(
 
 function parseParagraphs(logs: Paragraph[], subParagraphCode: string) {
   return logs.reduce((acc, { content, name }) => `${acc}${subParagraphCode}${name}${subParagraphCode}\n${content}\n`, '');
-}
-
-export function getLogTitleData(content: string) {
-  const titleAndSummary = `לוג ריצה ${getLocalDate(new Date().toLocaleString())}`;
-  const nightRun = isNightRun(titleAndSummary, content);
-  const title = nightRun ? '===ריצת ערב===' : `==${titleAndSummary}==`;
-  return {
-    title,
-    nightRun,
-    titleAndSummary,
-  };
 }
 
 export default async function writeAdminBotLogs(
@@ -152,12 +125,10 @@ export default async function writeAdminBotLogs(
   }
   const adminUsersToTag = tagAdminUsers ? await getAdminUsersToTag(api) : [];
   const specificUsersToTag = await getUsersToTagFromSpecialPage(logPageContent);
-  const users = [...new Set([...adminUsersToTag, ...specificUsersToTag])];
-  const usersToTag = users.length ? `${users.join(', ')} ${users.length > 1 ? 'לידיעתכם' : 'לידיעתך'}. ` : '';
   await api.edit(
     logPageTitle,
     titleAndSummary,
-    `${logPageContent}\n${title}\n${content}\n${usersToTag}~~~~`,
+    appendSignedLog(logPageContent, title, content, [...adminUsersToTag, ...specificUsersToTag]),
     revid,
   );
 }
