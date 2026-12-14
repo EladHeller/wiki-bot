@@ -3,13 +3,10 @@ import {
 } from '@jest/globals';
 import type { IWikiApi } from '../wiki/WikiApi';
 
-const getParsedContent = jest.fn<IWikiApi['getParsedContent']>();
 const articleContent = jest.fn<IWikiApi['articleContent']>();
 const edit = jest.fn<IWikiApi['edit']>();
 const info = jest.fn<IWikiApi['info']>();
-const api = {
-  info, getParsedContent, articleContent, edit,
-} as unknown as IWikiApi;
+const api = { info, articleContent, edit } as unknown as IWikiApi;
 jest.unstable_mockModule('../wiki/WikiApi', () => ({ default: () => api }));
 
 const { default: checkMainPage, main } = await import('../maintenance/mainPageCheck');
@@ -20,29 +17,25 @@ const featuredArticle = 'שיחת פורטל:ערכים מומלצים';
 const quote = 'ויקיפדיה:ציטוט יומי/הוספת ציטוט יומי/דיונים';
 const image = 'ויקיפדיה:תמונה מומלצת/הוספה למומלצות/דיונים';
 
-const quoteOwners = '<li>אחראית המיזם: <a title="משתמשת:Daryag">דריה</a></li><p><a title="משתמש:Other">מישהו</a></p>';
+const pageSources: Record<string, string> = {
+  'תבנית:אחראי הידעת?': '[[משתמש:חמויישה]] ו[[משתמש:Tomer T]] ([[שיחת משתמש:Other|שיחה]])',
+  'תבנית:אחראי על הערכים המומלצים': '<noinclude>[[משתמש:Other]]</noinclude>{{א|Politheory|פוליתאורי}} ו[[משתמש:ניב]]',
+  [quote]: '* אחראית המיזם: [[משתמשת:Daryag|דריה]]\n== הצעה ==\n[[משתמש:Other]]',
+  [image]: "'''אחראי המיזם: [[משתמש:Daryag|דריה]] {{*}} [[משתמש:Tomer T|תומר]]'''",
+};
 const missingDidYouKnowDates = ['תבנית:הידעת? 1 בינואר 2027', 'תבנית:הידעת? 3 בינואר 2027'];
 
-function wikiResponse(missing: string[] = [], quoteHtml = quoteOwners) {
+function wikiResponse(missing: string[] = [], sources = pageSources) {
   info.mockImplementation(async (titles) => titles.map((title) => (
     missing.includes(title) ? { title, missing: '' } : { title, length: 0 }
   )));
-  getParsedContent.mockImplementation(async (title) => {
-    if (title === quote) {
-      return quoteHtml;
-    }
-    if (title === image) {
-      return '<p><b>אחראי המיזם: <a title="משתמשת:Daryag">דריה</a> • <a title="משתמש:Tomer T">תומר</a></b></p>';
-    }
-    return '<p><a title="משתמש:חמויישה">חמויישה</a> ו<a title="משתמש:Tomer T">תומר</a></p>';
-  });
+  articleContent.mockImplementation(async (title) => ({ content: sources[title] ?? 'Existing discussion', revid: 42 }));
 }
 
 describe('main page check', () => {
   beforeEach(() => {
     info.mockReset();
-    getParsedContent.mockReset();
-    articleContent.mockReset().mockResolvedValue({ content: 'Existing discussion', revid: 42 });
+    articleContent.mockReset();
     edit.mockReset();
     wikiResponse();
   });
@@ -60,7 +53,7 @@ describe('main page check', () => {
       'תבנית:ציטוט יומי 1 בינואר 2027', 'תבנית:ציטוט יומי 2 בינואר 2027', 'תבנית:ציטוט יומי 3 בינואר 2027',
       'תבנית:תמונה מומלצת 1 בינואר 2027', 'תבנית:תמונה מומלצת 2 בינואר 2027', 'תבנית:תמונה מומלצת 3 בינואר 2027',
     ]);
-    expect([getParsedContent.mock.calls, articleContent.mock.calls, edit.mock.calls]).toStrictEqual([[], [], []]);
+    expect([articleContent.mock.calls, edit.mock.calls]).toStrictEqual([[], []]);
   });
 
   it('groups missing templates in signed notices and includes the current owners', async () => {
@@ -75,14 +68,14 @@ describe('main page check', () => {
     expect(report.missing).toStrictEqual(missing);
     expect(report.notices.map(({ discussion, owners }) => ({ discussion, owners }))).toStrictEqual([
       { discussion: didYouKnow, owners: ['חמויישה', 'Tomer T'] },
-      { discussion: featuredArticle, owners: ['חמויישה', 'Tomer T'] },
+      { discussion: featuredArticle, owners: ['Politheory', 'ניב'] },
       { discussion: quote, owners: ['Daryag'] },
       { discussion: image, owners: ['Daryag', 'Tomer T'] },
     ]);
     expect(report.notices[0].notice).toContain('[[משתמש:חמויישה|חמויישה]], [[משתמש:Tomer T|Tomer T]]');
     expect(report.notices[0].notice).toContain('[[:תבנית:הידעת? 3 בינואר 2027|3 בינואר 2027]]. ~~~~');
     expect(edit.mock.calls).toStrictEqual(report.notices.map(({ discussion, notice }) => (
-      [discussion, 'התראה על תוכן חסר בעמוד הראשי', `Existing discussion\n\n${notice}`, 42]
+      [discussion, 'התראה על תוכן חסר בעמוד הראשי', `${pageSources[discussion] ?? 'Existing discussion'}\n\n${notice}`, 42]
     )));
   });
 
@@ -128,7 +121,10 @@ describe('main page check', () => {
   });
 
   it('processes other sections when one owner list cannot be read', async () => {
-    wikiResponse(['תבנית:הידעת? 1 בינואר 2027', 'תבנית:ציטוט יומי 2 בינואר 2027'], '<p>Unrelated discussion</p>');
+    wikiResponse(['תבנית:הידעת? 1 בינואר 2027', 'תבנית:ציטוט יומי 2 בינואר 2027'], {
+      ...pageSources,
+      [quote]: '== Unrelated discussion ==\n[[משתמש:Other]]',
+    });
 
     await expect(checkMainPage(api, now, false)).rejects.toMatchObject({
       errors: [expect.objectContaining({ message: expect.stringContaining(quote) })],

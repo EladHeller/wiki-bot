@@ -1,8 +1,8 @@
-import { JSDOM } from 'jsdom';
 import { runIdFromEvent, withRun } from '../../runHistory/identity';
 import { getLocalDate } from '../../utilities';
 import WikiApi, { IWikiApi } from '../../wiki/WikiApi';
 import mainPageTemplates from '../../wiki/mainPageTemplates';
+import { parseMembers } from '../inactiveKnowledgeExperts/memberships';
 
 const SUMMARY = 'התראה על תוכן חסר בעמוד הראשי';
 const QUOTE_DISCUSSION = 'ויקיפדיה:ציטוט יומי/הוספת ציטוט יומי/דיונים';
@@ -42,23 +42,6 @@ function getSlots(now: Date) {
   }));
 }
 
-async function getOwners(api: IWikiApi, section: typeof sections[number]) {
-  const fragment = JSDOM.fragment(await api.getParsedContent(section.ownersPage));
-  const container = section.ownersPage === section.discussion
-    ? [...fragment.querySelectorAll('li, p')].find(({ textContent }) => (
-      /^\s*אחראי(?:ת|ם)? המיזם\s*:/u.test(String(textContent))
-    ))
-    : fragment;
-  const userLinks = container?.querySelectorAll<HTMLAnchorElement>(
-    'a[title^="משתמש:"], a[title^="משתמשת:"]',
-  ) ?? [];
-  const usernames = [...new Set([...userLinks].map(({ title }) => (
-    title.replace(/^משתמשת?:| \(הדף אינו קיים\)$/gu, '')
-  )))];
-  if (!usernames.length) throw new Error(`No listed owners found on ${section.ownersPage}`);
-  return usernames;
-}
-
 const noticeMarker = (title: string) => `<!-- main-page-check: ${title} -->`;
 
 async function notifyOwners(api: IWikiApi, section: ReturnType<typeof getSlots>[number], dryRun: boolean) {
@@ -66,7 +49,12 @@ async function notifyOwners(api: IWikiApi, section: ReturnType<typeof getSlots>[
   const unreportedSlots = section.slots.filter(({ title }) => !content.includes(noticeMarker(title)));
   if (!unreportedSlots.length) return undefined;
 
-  const owners = await getOwners(api, section);
+  const ownerList = section.ownersPage === section.discussion
+    ? /^[ \t*':]*אחראי(?:ת|ם)? המיזם[ \t]*:.*$/mu.exec(content)?.[0] ?? ''
+    : (await api.articleContent(section.ownersPage)).content;
+  const owners = [...new Set(parseMembers(ownerList).map(({ username }) => username))];
+  if (!owners.length) throw new Error(`No listed owners found on ${section.ownersPage}`);
+
   const heading = `חסר תוכן בעמוד הראשי – ${unreportedSlots[0].date}`;
   const tags = owners.map((owner) => `[[משתמש:${owner}|${owner}]]`).join(', ');
   const links = unreportedSlots.map(({ date, title }) => `[[:${title}|${date}]]`).join(', ');
