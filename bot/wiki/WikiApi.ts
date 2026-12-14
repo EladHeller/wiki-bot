@@ -15,6 +15,7 @@ import BaseWikiApi, { defaultConfig } from './BaseWikiApi';
 
 type RegisteredUser = { name: string; registration: string | null };
 type RevisionFilters = { user?: string; since?: Date };
+type MoveOptions = { moveTalk?: boolean; watchlist?: 'nochange' };
 
 export interface IWikiApi {
   login(): Promise<void>;
@@ -68,7 +69,8 @@ export interface IWikiApi {
   logs(
     type: string, namespaces: number[], endTimestamp: string, limit?: number
   ): AsyncGenerator<LogEvent[], void, void>;
-  movePage(from: string, to: string, reason: string): Promise<void>;
+  getLatestPageMove(title: string): Promise<LogEvent | undefined>;
+  movePage(from: string, to: string, reason: string, options?: MoveOptions): Promise<void>;
   getRedirecTarget: (title: string) => Promise<{
     page?: WikiPage, redirect?: WikiRedirectData
   }>;
@@ -530,8 +532,17 @@ export default function WikiApi(baseWikiApi = BaseWikiApi(defaultConfig)): IWiki
     }
   }
 
-  async function movePage(from: string, to: string, reason: string, nonRedirects = false) {
-    return request(`?action=move&format=json&movetalk=true${nonRedirects ? '&noredirect=true' : ''}`, 'post', objectToFormData({
+  async function getLatestPageMove(title: string): Promise<LogEvent | undefined> {
+    const path = '?action=query&format=json&list=logevents&letype=move&lelimit=1&leprop=user%7Ccomment%7Cdetails'
+      + `&letitle=${encodeURIComponent(title)}`;
+    const result = await request(path);
+    return result.query?.logevents?.[0];
+  }
+
+  async function movePage(from: string, to: string, reason: string, options: MoveOptions = {}) {
+    const moveTalk = options.moveTalk === false ? '' : '&movetalk=true';
+    const watchlist = options.watchlist ? `&watchlist=${options.watchlist}` : '';
+    return request(`?action=move&format=json${moveTalk}${watchlist}`, 'post', objectToFormData({
       from, to, token, reason,
     }));
   }
@@ -590,6 +601,7 @@ export default function WikiApi(baseWikiApi = BaseWikiApi(defaultConfig)): IWiki
     getWikiDataItem,
     getArticleRevisions,
     logs,
+    getLatestPageMove,
     movePage,
     getRedirecTarget,
     edit,
