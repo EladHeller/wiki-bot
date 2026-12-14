@@ -4,7 +4,6 @@ import { getLocalDate } from '../../utilities';
 import WikiApi, { IWikiApi } from '../../wiki/WikiApi';
 import mainPageTemplates from '../../wiki/mainPageTemplates';
 
-const MAIN_PAGE = 'עמוד ראשי';
 const SUMMARY = 'התראה על תוכן חסר בעמוד הראשי';
 const QUOTE_DISCUSSION = 'ויקיפדיה:ציטוט יומי/הוספת ציטוט יומי/דיונים';
 const IMAGE_DISCUSSION = 'ויקיפדיה:תמונה מומלצת/הוספה למומלצות/דיונים';
@@ -36,27 +35,11 @@ const DAY_MS = 86_400_000;
 
 function getSlots(now: Date) {
   const today = Date.parse(israelDate.format(now));
-  const dates = [1, 2, 3].map((offset) => new Date(today + offset * DAY_MS).toISOString().slice(0, 10));
-  return sections.map((section, sectionIndex) => ({
+  const dates = [1, 2, 3].map((offset) => getLocalDate(new Date(today + offset * DAY_MS).toISOString(), 'UTC'));
+  return sections.map((section) => ({
     ...section,
-    slots: dates.map((iso, dayIndex) => {
-      const date = getLocalDate(iso, 'UTC');
-      const title = `${section.template} ${date}`;
-      const transclusion = section.template === mainPageTemplates.featuredArticle
-        ? `{{הערך המומלץ|${iso}}}` : `{{${title}}}`;
-      return {
-        date, title, transclusion, id: `main-page-slot-${sectionIndex}-${dayIndex}`,
-      };
-    }),
+    slots: dates.map((date) => ({ date, title: `${section.template} ${date}` })),
   }));
-}
-
-function hasContent(fragment: DocumentFragment, id: string) {
-  const slot = fragment.getElementById(id);
-  if (!slot) throw new Error(`Main page parse response is missing ${id}`);
-  slot.querySelectorAll('a.new, .error, style, link, script, [hidden]').forEach((element) => element.remove());
-  return Boolean(slot.querySelector('img[src], video[src], audio[src], source[src]')
-    || slot.textContent?.replace(/[\s\p{Cf}]/gu, ''));
 }
 
 async function getOwners(api: IWikiApi, section: typeof sections[number]) {
@@ -98,13 +81,15 @@ async function notifyOwners(api: IWikiApi, section: ReturnType<typeof getSlots>[
 
 async function checkMainPage(api: IWikiApi, now: Date, dryRun: boolean) {
   const checks = getSlots(now);
-  const wikitext = checks.flatMap(({ slots }) => slots.map(({ id, transclusion }) => (
-    `<div id="${id}">\n${transclusion}\n</div>`
-  ))).join('\n');
-  const fragment = JSDOM.fragment(await api.getParsedContent(MAIN_PAGE, wikitext));
+  const titles = checks.flatMap(({ slots }) => slots.map(({ title }) => title));
+  const pages = new Map((await api.info(titles)).map((page) => [page.title, page]));
   const missing = checks.map((section) => ({
     ...section,
-    slots: section.slots.filter(({ id }) => !hasContent(fragment, id)),
+    slots: section.slots.filter(({ title }) => {
+      const page = pages.get(title);
+      if (!page) throw new Error(`No page info returned for ${title}`);
+      return 'missing' in page;
+    }),
   })).filter(({ slots }) => slots.length);
 
   const notices = [];

@@ -76,7 +76,7 @@ export interface IWikiApi {
   getNotifications(readStatus?: string): Promise<any>;
   addComment(page: string, summary: string, content: string, commentid: string): Promise<any>;
   allPages(namespace?: number, from?: string, prefix?: string): AsyncGenerator<WikiPage[], void, void>;
-  getParsedContent(title: string, wikitext?: string): Promise<string>;
+  getParsedContent(title: string): Promise<string>;
   getRedirectsTo(toNamespace: number, limit?: number, templates?: string, categories?: string):
     AsyncGenerator<WikiPage[], void, void>;
   getUserGroups(username: string): Promise<string[]>;
@@ -546,11 +546,8 @@ export default function WikiApi(baseWikiApi = BaseWikiApi(defaultConfig)): IWiki
     };
   }
 
-  async function getParsedContent(title: string, wikitext?: string) {
-    const path = '?action=parse&format=json&prop=text';
-    const res = wikitext === undefined
-      ? await request(`${path}&page=${encodeURIComponent(title)}`)
-      : await request(path, 'post', objectToFormData({ title, text: wikitext, contentmodel: 'wikitext' }));
+  async function getParsedContent(title: string) {
+    const res = await request(`?action=parse&format=json&page=${encodeURIComponent(title)}`);
     return res.parse.text['*'];
   }
 
