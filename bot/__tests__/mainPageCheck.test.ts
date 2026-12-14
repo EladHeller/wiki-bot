@@ -17,7 +17,9 @@ const featuredArticle = 'שיחת פורטל:ערכים מומלצים';
 const quote = 'ויקיפדיה:ציטוט יומי/הוספת ציטוט יומי/דיונים';
 const image = 'ויקיפדיה:תמונה מומלצת/הוספה למומלצות/דיונים';
 
-function wikiResponse(overrides: Record<string, string> = {}) {
+const quoteOwners = '<li>אחראית המיזם: <a title="משתמשת:Daryag">דריה</a></li><p><a title="משתמש:Other">מישהו</a></p>';
+
+function wikiResponse(overrides: Record<string, string> = {}, quoteHtml = quoteOwners) {
   getParsedContent.mockImplementation(async (title, wikitext) => {
     if (wikitext) {
       return wikitext.replace(/\n\{\{[^\n]+\}\}\n/g, (match, offset: number) => {
@@ -26,7 +28,7 @@ function wikiResponse(overrides: Record<string, string> = {}) {
       });
     }
     if (title === quote) {
-      return '<li>אחראית המיזם: <a title="משתמשת:Daryag">דריה</a></li><p><a title="משתמש:Other">מישהו</a></p>';
+      return quoteHtml;
     }
     if (title === image) {
       return '<p><b>אחראי המיזם: <a title="משתמשת:Daryag">דריה</a> • <a title="משתמש:Tomer T">תומר</a></b></p>';
@@ -35,27 +37,30 @@ function wikiResponse(overrides: Record<string, string> = {}) {
   });
 }
 
-beforeEach(() => {
-  getParsedContent.mockReset();
-  articleContent.mockReset().mockResolvedValue({ content: 'Existing discussion', revid: 42 });
-  edit.mockReset();
-  wikiResponse();
-});
-
-afterEach(() => { jest.useRealTimers(); });
-
 describe('main page check', () => {
+  beforeEach(() => {
+    getParsedContent.mockReset();
+    articleContent.mockReset().mockResolvedValue({ content: 'Existing discussion', revid: 42 });
+    edit.mockReset();
+    wikiResponse();
+  });
+
+  afterEach(() => { jest.useRealTimers(); });
+
   it('checks the next three Jerusalem calendar dates across New Year and uses the featured article selector', async () => {
-    await expect(checkMainPage(api, now, false)).resolves.toStrictEqual({ missing: [], notices: [] });
+    const report = await checkMainPage(api, now, false);
     const [[page, wikitext]] = getParsedContent.mock.calls;
+
+    expect(report).toStrictEqual({ missing: [], notices: [] });
     expect(page).toBe('עמוד ראשי');
-    expect(wikitext?.match(/main-page-slot-/g)).toHaveLength(12);
-    expect(wikitext).toEqual(expect.stringContaining('{{תבנית:הידעת? 1 בינואר 2027}}'));
-    expect(wikitext).toEqual(expect.stringContaining('{{הערך המומלץ|2027-01-02}}'));
-    expect(wikitext).toEqual(expect.stringContaining('{{תבנית:תמונה מומלצת 3 בינואר 2027}}'));
-    expect(wikitext).not.toContain('31 בדצמבר');
-    expect(articleContent).not.toHaveBeenCalled();
-    expect(edit).not.toHaveBeenCalled();
+    expect(wikitext?.match(/^\{\{.*\}\}$/gm)).toStrictEqual([
+      '{{תבנית:הידעת? 1 בינואר 2027}}', '{{תבנית:הידעת? 2 בינואר 2027}}', '{{תבנית:הידעת? 3 בינואר 2027}}',
+      '{{הערך המומלץ|2027-01-01}}', '{{הערך המומלץ|2027-01-02}}', '{{הערך המומלץ|2027-01-03}}',
+      '{{תבנית:ציטוט יומי 1 בינואר 2027}}', '{{תבנית:ציטוט יומי 2 בינואר 2027}}', '{{תבנית:ציטוט יומי 3 בינואר 2027}}',
+      '{{תבנית:תמונה מומלצת 1 בינואר 2027}}', '{{תבנית:תמונה מומלצת 2 בינואר 2027}}',
+      '{{תבנית:תמונה מומלצת 3 בינואר 2027}}',
+    ]);
+    expect([articleContent.mock.calls, edit.mock.calls]).toStrictEqual([[], []]);
   });
 
   it('groups missing slots in signed notices, includes the current owners, and accepts image-only content', async () => {
@@ -69,6 +74,7 @@ describe('main page check', () => {
     });
 
     const report = await checkMainPage(api, now, false);
+
     expect(report.missing).toStrictEqual([
       'תבנית:הידעת? 1 בינואר 2027', 'תבנית:הידעת? 3 בינואר 2027',
       'תבנית:ערך מומלץ 1 בינואר 2027',
@@ -92,9 +98,12 @@ describe('main page check', () => {
     const previousNotice = '<!-- main-page-check: תבנית:הידעת? 1 בינואר 2027 -->';
     articleContent.mockResolvedValueOnce({ content: previousNotice, revid: 43 });
     const first = await checkMainPage(api, now, false);
+
     expect(first.missing).toHaveLength(2);
     expect(first.notices[0].notice).not.toContain('1 בינואר');
+
     articleContent.mockResolvedValueOnce({ content: `${previousNotice}\n${first.notices[0].notice}`, revid: 44 });
+
     await expect(checkMainPage(api, now, false)).resolves.toStrictEqual({ missing: first.missing, notices: [] });
     expect(edit).toHaveBeenCalledTimes(1);
   });
@@ -103,6 +112,7 @@ describe('main page check', () => {
     jest.useFakeTimers().setSystemTime(now);
     wikiResponse({ 'main-page-slot-2-0': '' });
     const report = await main({ dryRun: true }, { getRemainingTimeInMillis: () => 60_000 });
+
     expect(report.notices).toHaveLength(1);
     expect(edit).not.toHaveBeenCalled();
   });
@@ -111,23 +121,22 @@ describe('main page check', () => {
     jest.useFakeTimers().setSystemTime(now);
     wikiResponse({ 'main-page-slot-3-2': '' });
     await main();
+
     expect(edit).toHaveBeenCalledTimes(1);
     expect(edit.mock.calls[0][0]).toBe(image);
   });
 
   it('treats an incomplete parse result as an API failure', async () => {
     getParsedContent.mockResolvedValueOnce('<p>Incomplete response</p>');
+
     await expect(checkMainPage(api, now, false)).rejects.toThrow('missing main-page-slot-0-0');
     expect(articleContent).not.toHaveBeenCalled();
     expect(edit).not.toHaveBeenCalled();
   });
 
   it('processes other sections when one owner list cannot be read', async () => {
-    wikiResponse({ 'main-page-slot-0-0': '', 'main-page-slot-2-1': '' });
-    const validResponses = getParsedContent.getMockImplementation();
-    getParsedContent.mockImplementation(async (title, wikitext) => (
-      title === quote ? '<p>Unrelated discussion</p>' : validResponses!(title, wikitext)
-    ));
+    wikiResponse({ 'main-page-slot-0-0': '', 'main-page-slot-2-1': '' }, '<p>Unrelated discussion</p>');
+
     await expect(checkMainPage(api, now, false)).rejects.toMatchObject({
       errors: [expect.objectContaining({ message: expect.stringContaining(quote) })],
     });

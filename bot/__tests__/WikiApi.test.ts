@@ -9,6 +9,7 @@ describe('wiki API parsing', () => {
     const base = BaseWikiApiMock();
     base.request.mockResolvedValue({ parse: { text: { '*': '<p>Rendered</p>' } } });
     const api = WikiApi(base);
+
     await expect(api.getParsedContent('עמוד ראשי')).resolves.toBe('<p>Rendered</p>');
     await expect(api.getParsedContent('עמוד ראשי', '{{Test|value}}')).resolves.toBe('<p>Rendered</p>');
 
