@@ -1,32 +1,35 @@
 import { runIdFromEvent, withRun } from '../../runHistory/identity';
-import { getLocalDate } from '../../utilities';
+import { contentFromPage, getLocalDate } from '../../utilities';
+import { logger } from '../../utilities/logger';
 import WikiApi, { IWikiApi } from '../../wiki/WikiApi';
 import mainPageTemplates from '../../wiki/mainPageTemplates';
+import { getParagraphContent } from '../../wiki/paragraphParser';
+import { appendSignedLog, formatLogEntries, getLogTitleData } from '../../wiki/runLog';
+import { getInnerLinks } from '../../wiki/wikiLinkParser';
 import { parseMembers } from '../inactiveKnowledgeExperts/memberships';
 
-const SUMMARY = 'התראה על תוכן חסר בעמוד הראשי';
-const QUOTE_DISCUSSION = 'ויקיפדיה:ציטוט יומי/הוספת ציטוט יומי/דיונים';
-const IMAGE_DISCUSSION = 'ויקיפדיה:תמונה מומלצת/הוספה למומלצות/דיונים';
+const BOT_NAME = 'בוט בדיקת מדורים בעמוד הראשי';
+const LOG_PAGE = 'ויקיפדיה:בוט/בדיקת מדורים בעמוד הראשי';
+const TAG_SECTION = 'פסקת תיוג';
+const TAG_SIGNUP = `==${TAG_SECTION}==\nלהרשמה לתיוג, הוסיפו קישור לדף המשתמש שלכם בשורה נפרדת.\n`;
 const sections = [
   {
     template: mainPageTemplates.didYouKnow,
     ownersPage: 'תבנית:אחראי הידעת?',
-    discussion: 'שיחת ויקיפדיה:הידעת?',
   },
   {
     template: mainPageTemplates.featuredArticle,
     ownersPage: 'תבנית:אחראי על הערכים המומלצים',
-    discussion: 'שיחת פורטל:ערכים מומלצים',
   },
   {
     template: mainPageTemplates.dailyQuote,
-    ownersPage: QUOTE_DISCUSSION,
-    discussion: QUOTE_DISCUSSION,
+    ownersPage: 'ויקיפדיה:ציטוט יומי/הוספת ציטוט יומי/דיונים',
+    ownersOnDiscussion: true,
   },
   {
     template: mainPageTemplates.featuredImage,
-    ownersPage: IMAGE_DISCUSSION,
-    discussion: IMAGE_DISCUSSION,
+    ownersPage: 'ויקיפדיה:תמונה מומלצת/הוספה למומלצות/דיונים',
+    ownersOnDiscussion: true,
   },
 ];
 
@@ -42,29 +45,19 @@ function getSlots(now: Date) {
   }));
 }
 
-const noticeMarker = (title: string) => `<!-- main-page-check: ${title} -->`;
-
-async function notifyOwners(api: IWikiApi, section: ReturnType<typeof getSlots>[number], dryRun: boolean) {
-  const { content, revid } = await api.articleContent(section.discussion);
-  const unreportedSlots = section.slots.filter(({ title }) => !content.includes(noticeMarker(title)));
-  if (!unreportedSlots.length) return undefined;
-
-  const ownerList = section.ownersPage === section.discussion
+async function getOwners(api: IWikiApi, section: typeof sections[number]) {
+  const { content } = await api.articleContent(section.ownersPage);
+  const ownerList = section.ownersOnDiscussion
     ? /^[ \t*':]*אחראי(?:ת|ם)? המיזם[ \t]*:.*$/mu.exec(content)?.[0] ?? ''
-    : (await api.articleContent(section.ownersPage)).content;
-  const owners = [...new Set(parseMembers(ownerList).map(({ username }) => username))];
+    : content;
+  const owners = parseMembers(ownerList).map(({ username }) => username);
   if (!owners.length) throw new Error(`No listed owners found on ${section.ownersPage}`);
+  return owners;
+}
 
-  const heading = `חסר תוכן בעמוד הראשי – ${unreportedSlots[0].date}`;
-  const tags = owners.map((owner) => `[[משתמש:${owner}|${owner}]]`).join(', ');
-  const links = unreportedSlots.map(({ date, title }) => `[[:${title}|${date}]]`).join(', ');
-  const markers = unreportedSlots.map(({ title }) => noticeMarker(title)).join('\n');
-  const notice = `== ${heading} ==\n${markers}\n${tags}, חסר תוכן במדור בעמוד הראשי בתאריכים ${links}. ~~~~\n`;
-
-  if (!dryRun) {
-    await api.edit(section.discussion, SUMMARY, `${content}\n\n${notice}`, revid);
-  }
-  return { discussion: section.discussion, owners, notice };
+async function saveLogPage(api: IWikiApi, summary: string, content: string, revid?: number) {
+  if (revid === undefined) await api.create(LOG_PAGE, summary, content);
+  else await api.edit(LOG_PAGE, summary, content, revid);
 }
 
 async function checkMainPage(api: IWikiApi, now: Date, dryRun: boolean) {
@@ -80,26 +73,54 @@ async function checkMainPage(api: IWikiApi, now: Date, dryRun: boolean) {
     }),
   })).filter(({ slots }) => slots.length);
 
-  const notices = [];
-  const errors = [];
-  for (const section of missing) {
-    try {
-      const notice = await notifyOwners(api, section, dryRun);
-      if (notice) notices.push(notice);
-    } catch (error) {
-      errors.push(error);
-    }
+  const page = await api.getPage(LOG_PAGE);
+  const { content, revid } = contentFromPage(page);
+  if (!('missing' in page) && (content === undefined || revid === undefined)) {
+    throw new Error(`No revision returned for ${LOG_PAGE}`);
   }
-  if (errors.length) throw new AggregateError(errors, `Failed to process ${errors.length} main page notice(s)`);
+  const currentContent = content ?? '';
+  const signup = getParagraphContent(currentContent, TAG_SECTION);
+  const logContent = signup === null ? `${TAG_SIGNUP}\n${currentContent}` : currentContent;
+  const date = getLocalDate(now.toISOString(), 'Asia/Jerusalem');
+  const { title: heading, titleAndSummary } = getLogTitleData(logContent, date);
+  const today = getParagraphContent(logContent, titleAndSummary, LOG_PAGE, true);
+  const reported = new Set(getInnerLinks(today ?? '').map(({ link }) => link));
+  const unreported = missing.map((section) => ({
+    ...section,
+    slots: section.slots.filter(({ title }) => !reported.has(title)),
+  })).filter(({ slots }) => slots.length);
+  const missingTitles = missing.flatMap(({ slots }) => slots.map(({ title }) => title));
 
-  return { missing: missing.flatMap(({ slots }) => slots.map(({ title }) => title)), notices };
+  if (!unreported.length) {
+    if (!dryRun && signup === null) await saveLogPage(api, TAG_SECTION, logContent, revid);
+    return { missing: missingTitles, log: undefined };
+  }
+
+  const ownerResults = await Promise.allSettled(unreported.map((section) => getOwners(api, section)));
+  const logs = unreported.flatMap(({ slots }) => slots.map(({ title }) => ({ text: `חסרה [[:${title}]]` })));
+  const owners = ownerResults.flatMap((result, index) => {
+    if (result.status === 'fulfilled') return result.value;
+    logger.logError(result.reason);
+    const { ownersPage } = unreported[index];
+    logs.push({ text: `לא ניתן לקרוא את רשימת האחראים בדף [[:${ownersPage}]]` });
+    return [];
+  });
+  const subscribers = parseMembers(signup ?? '').map(({ username }) => username);
+  const usersToTag = [...owners, ...subscribers].map((username) => `[[משתמש:${username}|${username}]]`);
+  const entries = formatLogEntries(logs);
+  const updatedContent = today
+    ? logContent.replace(today, () => `${appendSignedLog(today.trimEnd(), heading, entries, usersToTag)}\n\n`)
+    : appendSignedLog(logContent, heading, entries, usersToTag);
+  const log = { title: LOG_PAGE, summary: titleAndSummary, content: updatedContent };
+  if (!dryRun) await saveLogPage(api, log.summary, log.content, revid);
+  return { missing: missingTitles, log };
 }
 
 export default checkMainPage;
 
 export function main(event?: { dryRun?: boolean; runId?: string }, context?: { getRemainingTimeInMillis(): number }) {
   return withRun(runIdFromEvent(event), () => checkMainPage(WikiApi(), new Date(), event?.dryRun === true), {
-    botName: 'בוט בדיקת תוכן בעמוד הראשי',
+    botName: BOT_NAME,
     remainingMs: context?.getRemainingTimeInMillis(),
   });
 }
