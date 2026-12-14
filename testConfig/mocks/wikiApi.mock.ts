@@ -78,9 +78,12 @@ export default function WikiApiMock(base: Partial<Mocked<IWikiApi>> = {}): Mocke
       base.logs
       ?? jest.fn<(type: string, namespaces: number[], endTimestamp: string, limit?: number) =>
         AsyncGenerator<LogEvent[], void, void>>(),
+    getLatestPageMove:
+      base.getLatestPageMove
+      ?? jest.fn<IWikiApi['getLatestPageMove']>(),
     movePage:
       base.movePage
-      ?? jest.fn<(from: string, to: string, reason: string) => Promise<void>>(),
+      ?? jest.fn<IWikiApi['movePage']>(),
     edit:
       base.edit
       ?? jest.fn<(articleTitle: string,

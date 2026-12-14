@@ -98,6 +98,43 @@ describe('wiki API authenticated username', () => {
   });
 });
 
+describe('wiki API page moves', () => {
+  it('keeps the default talk-page move and can move only the given page', async () => {
+    const base = BaseWikiApiMock();
+    const api = WikiApi(base);
+    await api.movePage('Source', 'Target', 'Reason');
+    await api.movePage('Source', 'Target', 'Reason', { moveTalk: false, watchlist: 'nochange' });
+
+    const [[defaultPath], [singlePagePath, method, body]] = base.request.mock.calls;
+    const params = new URLSearchParams(singlePagePath);
+
+    expect(new URLSearchParams(defaultPath).get('movetalk')).toBe('true');
+    expect(Object.fromEntries(params)).toStrictEqual({ action: 'move', format: 'json', watchlist: 'nochange' });
+    expect(method).toBe('post');
+    expect(Object.fromEntries(body as unknown as URLSearchParams)).toMatchObject({
+      from: 'Source', to: 'Target', reason: 'Reason',
+    });
+  });
+
+  it('loads the most recent move from the exact title', async () => {
+    const base = BaseWikiApiMock();
+    const move = { user: 'Bot', params: { target_title: 'User talk:Example/Archive 1' } };
+    base.request.mockResolvedValue({ query: { logevents: [move] } });
+    const result = await WikiApi(base).getLatestPageMove('User:Example/Watch source');
+
+    const params = new URLSearchParams(base.request.mock.calls[0][0]);
+
+    expect(result).toBe(move);
+    expect(Object.fromEntries(params)).toMatchObject({
+      list: 'logevents',
+      letitle: 'User:Example/Watch source',
+      letype: 'move',
+      lelimit: '1',
+      leprop: 'user|comment|details',
+    });
+  });
+});
+
 describe('wiki API knowledge-expert lookups', () => {
   it('filters all-pages at the source and keeps each batch within the revision limit', async () => {
     const base = BaseWikiApiMock();

@@ -1,5 +1,5 @@
 import { IWikiApi } from '../../wiki/WikiApi';
-import { findTemplate, getTemplateArrayData, getTemplateKeyValueData } from '../../wiki/newTemplateParser';
+import { findTemplate, getTemplateArrayData, getTemplateData } from '../../wiki/newTemplateParser';
 import { getAllParagraphs } from '../../wiki/paragraphParser';
 import { getInnerLink, getInnerLinks } from '../../wiki/wikiLinkParser';
 import { nextWikiText } from '../../wiki/WikiParser';
@@ -15,6 +15,7 @@ import {
 import { asyncGeneratorMapWithSequence, contentFromPage } from '../../utilities';
 import { WikiPage } from '../../types';
 import { logger, stringify } from '../../utilities/logger';
+import prepareWatchedArchive from './archiveWatchlist';
 
 const ARCHIVE_BOX_TEMPLATE = 'תיבת ארכיון';
 const AUTO_ARCHIVE_BOX_TEMPLATE = 'תיבת ארכיון אוטומטי';
@@ -22,10 +23,12 @@ const AUTO_ARCHIVE_TEMPLATE = 'בוט ארכוב אוטומטי';
 const DELETE_DELIVERY_TEMPLATE = 'מחיקת הודעות תפוצה';
 const NO_ARCHIVE_TEMPLATE = 'לא לארכוב';
 const DIRECT_ARCHIVE_PARAMETER = 'מיקום דף ארכיון אחרון';
+const WATCHLIST_SOURCE_PARAMETER = 'דף מקור למעקב';
 const BOT_NOTIFICATION_HEADER = '== הודעה מבוט הארכוב ==';
 const DEFAULT_INACTIVITY_DAYS = 30;
 const DEFAULT_ARCHIVE_HEADER = '{{ארכיון}}';
 const DEFAULT_ARCHIVE_SIZE = 150000;
+const CREATE_ARCHIVE_SUMMARY = '[[ויקיפדיה:בוט/בוט ארכוב אוטומטי|בוט ארכוב אוטומטי]]: יצירת דף ארכיון חדש';
 const DEFAULT_DELETE_SUMMARY = '[[ויקיפדיה:בוט/בוט ארכוב אוטומטי|בוט ארכוב אוטומטי]]: מחיקת הודעות תפוצה ללא ארכוב';
 const SPECIAL_DELETE_SUMMARIES: Record<string, string> = {
   'ויקיפדיה:לוח מודעות': '[[ויקיפדיה:בוט/בוט ארכוב אוטומטי|בוט ארכוב אוטומטי]]: מחיקת הודעות ישנות מלוח המודעות',
@@ -39,6 +42,7 @@ export interface UserTalkArchiveConfig {
   maxArchiveSize: number;
   archiveHeader: string;
   createNewArchive: boolean;
+  watchlistSourcePage?: string;
   archiveDeliveryOnlyMessages?: boolean;
   archiveExpressions?: string;
   deleteExpressions?: string;
@@ -51,12 +55,12 @@ export interface IUserTalkArchiveBotModel {
   archive(config: UserTalkArchiveConfig, paragraphs: string[]): Promise<void>;
 }
 
-async function getPageInfo(wikiApi: IWikiApi, title: string): Promise<{ exists: boolean; size: number }> {
-  const info = await wikiApi.info([title]);
-  const page = info[0];
+async function getPageInfo(wikiApi: IWikiApi, title: string) {
+  const [page] = await wikiApi.info([title]);
   return {
     exists: page?.missing == null,
     size: page?.length ?? 0,
+    page,
   };
 }
 
@@ -255,14 +259,16 @@ export default function UserTalkArchiveBotModel(
 ): IUserTalkArchiveBotModel {
   function getConfigFromPageContent(pageTitle: string, content: string): UserTalkArchiveConfig | null {
     const deleteDeliveryTemplate = findTemplate(content, DELETE_DELIVERY_TEMPLATE, pageTitle);
-
-    const template = findTemplate(content, AUTO_ARCHIVE_TEMPLATE, pageTitle)
-      || findTemplate(content, AUTO_ARCHIVE_BOX_TEMPLATE, pageTitle) || deleteDeliveryTemplate;
+    const template = [
+      { name: AUTO_ARCHIVE_TEMPLATE, text: findTemplate(content, AUTO_ARCHIVE_TEMPLATE, pageTitle) },
+      { name: AUTO_ARCHIVE_BOX_TEMPLATE, text: findTemplate(content, AUTO_ARCHIVE_BOX_TEMPLATE, pageTitle) },
+      { name: DELETE_DELIVERY_TEMPLATE, text: deleteDeliveryTemplate },
+    ].find(({ text }) => text);
     if (!template) {
       return null;
     }
 
-    const params = getTemplateKeyValueData(template);
+    const { keyValueData: params = {} } = getTemplateData(template.text, template.name, pageTitle);
 
     const inactivityDaysStr = params['ימים מתגובה אחרונה']?.trim();
     const inactivityDays = inactivityDaysStr ? parseInt(inactivityDaysStr, 10) : DEFAULT_INACTIVITY_DAYS;
@@ -302,6 +308,11 @@ export default function UserTalkArchiveBotModel(
 
     const createNewArchiveStr = params['יצירת דף ארכיון חדש']?.trim();
     const createNewArchive = createNewArchiveStr !== 'לא';
+    const watchlistSourceValue = params[WATCHLIST_SOURCE_PARAMETER]?.trim();
+    const watchlistSourcePage = watchlistSourceValue && resolveArchiveTitle(
+      pageTitle,
+      getInnerLink(watchlistSourceValue)?.link ?? watchlistSourceValue,
+    );
     const archiveDeliveryOnlyMessages = ['כן', 'yes', 'true', '1'].includes(
       params['ארכוב הודעות תפוצה']?.trim().toLowerCase() ?? '',
     );
@@ -316,6 +327,7 @@ export default function UserTalkArchiveBotModel(
       maxArchiveSize,
       archiveHeader,
       createNewArchive,
+      ...(watchlistSourcePage ? { watchlistSourcePage } : {}),
       archiveDeliveryOnlyMessages,
       ...(archiveExpressions ? { archiveExpressions } : {}),
       ...(deleteExpressions ? { deleteExpressions } : {}),
@@ -523,9 +535,28 @@ export default function UserTalkArchiveBotModel(
     onArchiveAdvanced: (currentArchiveTitle: string, nextArchiveTitle: string) => Promise<void>;
   }
 
+  async function getArchivePageInfo(config: UserTalkArchiveConfig, archiveTitle: string) {
+    const info = await getPageInfo(wikiApi, archiveTitle);
+    if (config.watchlistSourcePage) {
+      const [source] = await wikiApi.info([config.watchlistSourcePage]);
+      const prepared = await prepareWatchedArchive(
+        wikiApi,
+        config.talkPage,
+        source,
+        info.page,
+        CREATE_ARCHIVE_SUMMARY,
+        config.archiveHeader,
+      );
+      if (prepared) {
+        return { exists: true, size: Buffer.byteLength(config.archiveHeader, 'utf8') };
+      }
+    }
+    return info;
+  }
+
   async function createNextArchivePage(
     currentArchiveTitle: string,
-    archiveHeader: string,
+    config: UserTalkArchiveConfig,
     onArchiveAdvanced: ArchiveStrategy['onArchiveAdvanced'],
   ): Promise<string | null> {
     const newArchiveTitle = incrementArchivePageName(currentArchiveTitle);
@@ -533,13 +564,9 @@ export default function UserTalkArchiveBotModel(
       return null;
     }
 
-    const exists = await pageExists(wikiApi, newArchiveTitle);
+    const { exists } = await getArchivePageInfo(config, newArchiveTitle);
     if (!exists) {
-      await wikiApi.create(
-        newArchiveTitle,
-        '[[ויקיפדיה:בוט/בוט ארכוב אוטומטי|בוט ארכוב אוטומטי]]: יצירת דף ארכיון חדש',
-        archiveHeader,
-      );
+      await wikiApi.create(newArchiveTitle, CREATE_ARCHIVE_SUMMARY, config.archiveHeader);
     }
     await onArchiveAdvanced(currentArchiveTitle, newArchiveTitle);
 
@@ -547,19 +574,18 @@ export default function UserTalkArchiveBotModel(
   }
 
   async function handleArchiveOverflow(
-    talkPage: string,
+    config: UserTalkArchiveConfig,
     currentArchiveTitle: string,
-    archiveHeader: string,
-    createNewArchive: boolean,
     onArchiveAdvanced: ArchiveStrategy['onArchiveAdvanced'],
     notificationMessage: string,
   ): Promise<string | null> {
-    if (!createNewArchive) {
+    const { talkPage } = config;
+    if (!config.createNewArchive) {
       await notifyUserAboutArchive(wikiApi, talkPage, notificationMessage);
       return null;
     }
 
-    const newArchiveTitle = await createNextArchivePage(currentArchiveTitle, archiveHeader, onArchiveAdvanced);
+    const newArchiveTitle = await createNextArchivePage(currentArchiveTitle, config, onArchiveAdvanced);
     if (!newArchiveTitle) {
       await notifyUserAboutArchive(
         wikiApi,
@@ -573,26 +599,23 @@ export default function UserTalkArchiveBotModel(
   }
 
   async function performArchive(
-    talkPage: string,
-    archiveHeader: string,
-    maxArchiveSize: number,
-    createNewArchive: boolean,
+    config: UserTalkArchiveConfig,
     paragraphs: string[],
     strategy: ArchiveStrategy,
   ): Promise<string[]> {
+    const { talkPage, archiveHeader, maxArchiveSize } = config;
+    const headerSize = Buffer.byteLength(archiveHeader, 'utf8');
     let currentArchiveTitle = strategy.archiveTitle;
     let remainingParagraphs = paragraphs;
     const archivedParagraphs: string[] = [];
 
     while (remainingParagraphs.length > 0) {
-      const archiveInfo = await getPageInfo(wikiApi, currentArchiveTitle);
+      const archiveInfo = await getArchivePageInfo(config, currentArchiveTitle);
 
-      if (archiveInfo.exists && archiveInfo.size >= maxArchiveSize) {
+      if (archiveInfo.exists && archiveInfo.size >= maxArchiveSize && archiveInfo.size > headerSize) {
         const newTitle = await handleArchiveOverflow(
-          talkPage,
+          config,
           currentArchiveTitle,
-          archiveHeader,
-          createNewArchive,
           strategy.onArchiveAdvanced,
           strategy.maxSizeNotification,
         );
@@ -601,7 +624,7 @@ export default function UserTalkArchiveBotModel(
         }
         currentArchiveTitle = newTitle;
       } else {
-        const currentSize = archiveInfo.exists ? archiveInfo.size : Buffer.byteLength(archiveHeader, 'utf8');
+        const currentSize = archiveInfo.exists ? archiveInfo.size : headerSize;
         const { batch, remaining } = collectBatchForArchive(
           remainingParagraphs,
           currentSize,
@@ -614,10 +637,8 @@ export default function UserTalkArchiveBotModel(
 
         if (remaining.length > 0) {
           const newTitle = await handleArchiveOverflow(
-            talkPage,
+            config,
             currentArchiveTitle,
-            archiveHeader,
-            createNewArchive,
             strategy.onArchiveAdvanced,
             `דף הארכיון [[${currentArchiveTitle}]] הגיע לגודל המקסימלי ויש עוד תוכן לארכוב. יש ליצור דף ארכיון חדש.`,
           );
@@ -633,13 +654,11 @@ export default function UserTalkArchiveBotModel(
   }
 
   async function archiveWithArchiveBox(
-    talkPage: string,
+    config: UserTalkArchiveConfig,
     archiveBoxPage: string,
-    archiveHeader: string,
-    maxArchiveSize: number,
-    createNewArchive: boolean,
     paragraphs: string[],
   ): Promise<string[]> {
+    const { talkPage } = config;
     const archiveTitleResult = await getArchiveTitleFromBox(wikiApi, archiveBoxPage, talkPage);
 
     if ('error' in archiveTitleResult) {
@@ -647,8 +666,11 @@ export default function UserTalkArchiveBotModel(
         const firstArchiveName = 'ארכיון 1';
         const archiveTitle = `${talkPage}/${firstArchiveName}`;
 
+        if (config.watchlistSourcePage) {
+          await getArchivePageInfo(config, archiveTitle);
+        }
         await updateArchiveBoxWithNewPage(wikiApi, talkPage, archiveBoxPage, archiveTitle);
-        return performArchive(talkPage, archiveHeader, maxArchiveSize, createNewArchive, paragraphs, {
+        return performArchive(config, paragraphs, {
           archiveTitle,
           maxSizeNotification: `דף הארכיון [[${archiveTitle}]] הגיע לגודל המקסימלי. `
             + 'יש ליצור דף ארכיון חדש ולעדכן את תיבת הארכיון.',
@@ -664,7 +686,7 @@ export default function UserTalkArchiveBotModel(
       return [];
     }
 
-    return performArchive(talkPage, archiveHeader, maxArchiveSize, createNewArchive, paragraphs, {
+    return performArchive(config, paragraphs, {
       archiveTitle: archiveTitleResult.archiveTitle,
       maxSizeNotification: `דף הארכיון [[${archiveTitleResult.archiveTitle}]] הגיע לגודל המקסימלי. יש ליצור דף ארכיון חדש ולעדכן את תיבת הארכיון.`,
       onArchiveAdvanced: (_currentArchiveTitle, newArchiveTitle) => updateArchiveBoxWithNewPage(
@@ -677,18 +699,15 @@ export default function UserTalkArchiveBotModel(
   }
 
   async function archiveWithDirectPage(
-    talkPage: string,
+    config: UserTalkArchiveConfig,
     directArchivePage: string,
-    archiveHeader: string,
-    maxArchiveSize: number,
-    createNewArchive: boolean,
     paragraphs: string[],
   ): Promise<string[]> {
-    return performArchive(talkPage, archiveHeader, maxArchiveSize, createNewArchive, paragraphs, {
+    return performArchive(config, paragraphs, {
       archiveTitle: directArchivePage,
       maxSizeNotification: `דף הארכיון [[${directArchivePage}]] הגיע לגודל המקסימלי. יש ליצור דף ארכיון חדש ולעדכן את {{תב|בוט ארכוב אוטומטי}}.`,
       onArchiveAdvanced: (currentArchiveTitle, newArchiveTitle) => updateDirectArchiveTemplateParameter(
-        talkPage,
+        config.talkPage,
         currentArchiveTitle,
         newArchiveTitle,
       ),
@@ -703,20 +722,14 @@ export default function UserTalkArchiveBotModel(
 
     if (config.archiveBoxPage) {
       archivedParagraphs = await archiveWithArchiveBox(
-        config.talkPage,
+        config,
         config.archiveBoxPage,
-        config.archiveHeader,
-        config.maxArchiveSize,
-        config.createNewArchive,
         paragraphs,
       );
     } else if (config.directArchivePage) {
       archivedParagraphs = await archiveWithDirectPage(
-        config.talkPage,
+        config,
         config.directArchivePage,
-        config.archiveHeader,
-        config.maxArchiveSize,
-        config.createNewArchive,
         paragraphs,
       );
     } else {
