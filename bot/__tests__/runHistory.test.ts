@@ -91,6 +91,20 @@ function json(data: object) {
   return Response.json(data);
 }
 
+async function scrollingPage(body: string, path: string, fetchPage: (url: string) => Promise<Response>) {
+  const dom = new JSDOM(body, { url: `https://runs.example${path}`, runScripts: 'outside-only' });
+  const observer = Promise.withResolvers<(entries: { isIntersecting: boolean }[]) => Promise<void>>();
+  Object.assign(dom.window, {
+    IntersectionObserver: function observerConstructor(callback: Parameters<typeof observer.resolve>[0]) {
+      observer.resolve(callback);
+      return { observe: jest.fn(), unobserve: jest.fn() };
+    },
+    fetch: fetchPage,
+  });
+  dom.window.eval(dom.window.document.scripts[0].text);
+  return { dom, handleIntersection: await observer.promise };
+}
+
 describe('wiki bot run history', () => {
   beforeEach(() => {
     originalEnv = process.env;
@@ -721,28 +735,86 @@ describe('wiki bot run history', () => {
       }).mockResolvedValueOnce({ Items: [{ action: { S: `${indexCursor}-older` } }] });
       const first = await view(indexEvent);
       const older = await view(indexEvent);
-      const dom = new JSDOM(first.body, { url: 'https://runs.example/runs', runScripts: 'outside-only' });
-      const observer = Promise.withResolvers<(entries: { isIntersecting: boolean }[]) => Promise<void>>();
-      Object.assign(dom.window, {
-        IntersectionObserver: function observerConstructor(callback: Parameters<typeof observer.resolve>[0]) {
-          observer.resolve(callback);
-          return { observe: jest.fn(), unobserve: jest.fn() };
-        },
-        fetch: jest.fn(async () => new Response(older.body)),
-      });
-      const script = dom.window.document.scripts[0].text;
-
-      expect(script).toContain('IntersectionObserver');
-
-      dom.window.eval(script);
-      const handleIntersection = await observer.promise;
+      const { dom, handleIntersection } = await scrollingPage(first.body, '/runs', async () => new Response(older.body));
       await handleIntersection([{ isIntersecting: true }]);
       const links = [...dom.window.document.querySelectorAll('#run-list a')];
-      const moreRuns = dom.window.document.getElementById('more-runs');
+      const moreRuns = dom.window.document.querySelector('a[rel="next"]');
       dom.window.close();
 
       expect(links.map((link) => link.getAttribute('href'))).toStrictEqual([`/run/${runId}`, `/run/${runId}-older`]);
       expect(moreRuns).toBeNull();
+    });
+
+    it('keeps earlier actions and follows the next cursor even across a batch with no public actions', async () => {
+      const hiddenKey = `${time}#${site}#edit#80`;
+      const logKey = `${time}#${site}#log#13`;
+      dynamoSend
+        .mockResolvedValueOnce({ Items: [{ action: { S: cursor } }], LastEvaluatedKey: { action: { S: cursor } } })
+        .mockResolvedValueOnce({
+          Items: [{ action: { S: hiddenKey } }], LastEvaluatedKey: { action: { S: hiddenKey } },
+        })
+        .mockResolvedValueOnce({ Items: [{ action: { S: logKey } }] });
+      fetchWiki
+        .mockResolvedValueOnce(json({
+          query: { pages: [{ title: 'Edited page', revisions: [{ revid: edit.id, comment: '' }] }] },
+        }))
+        .mockResolvedValueOnce(json({ query: { pages: [] } }))
+        .mockResolvedValueOnce(json({ query: { logevents: [{ logid: log.id, title: 'Moved page', comment: '' }] } }));
+
+      const first = await view(urlEvent);
+      const fetchPage = jest.fn(async (url: string) => {
+        const nextCursor = new URL(url).searchParams.get('cursor') as string;
+        const page = await view({ ...urlEvent, queryStringParameters: { cursor: nextCursor } });
+        return new Response(page.body, { status: page.statusCode });
+      });
+      const { dom, handleIntersection } = await scrollingPage(first.body, urlEvent.rawPath, fetchPage);
+      const { document } = dom.window;
+      await handleIntersection([{ isIntersecting: true }]);
+      const afterHidden = document.querySelector('a[rel="next"]')?.getAttribute('href');
+      await handleIntersection([{ isIntersecting: true }]);
+      const titles = [...document.querySelectorAll('#action-list li a')].map((link) => link.textContent);
+      const nextLink = document.querySelector('a[rel="next"]');
+      const path = dom.window.location.pathname;
+      dom.window.close();
+
+      expect(afterHidden).toBe(`?cursor=${encodeURIComponent(hiddenKey)}`);
+      expect(fetchPage.mock.calls.map(([url]) => new URL(url).searchParams.get('cursor'))).toStrictEqual([cursor, hiddenKey]);
+      expect(titles).toStrictEqual(['Edited page', 'Moved page']);
+      expect(nextLink).toBeNull();
+      expect(path).toBe(urlEvent.rawPath);
+    });
+
+    it('lets the reader retry a failed load in place and clears the empty message when actions arrive', async () => {
+      dynamoSend
+        .mockResolvedValueOnce({ LastEvaluatedKey: { action: { S: cursor } } })
+        .mockResolvedValueOnce({ Items: [{ action: { S: cursor } }] });
+      fetchWiki.mockResolvedValueOnce(json({
+        query: { pages: [{ title: 'Edited page', revisions: [{ revid: edit.id, comment: '' }] }] },
+      }));
+      const first = await view(urlEvent);
+      const older = await view({ ...urlEvent, queryStringParameters: { cursor } });
+      const fetchPage = jest.fn<() => Promise<Response>>()
+        .mockResolvedValueOnce(new Response(null, { status: 503 }))
+        .mockResolvedValueOnce(new Response(older.body));
+      const { dom, handleIntersection } = await scrollingPage(first.body, urlEvent.rawPath, fetchPage);
+      const { document } = dom.window;
+      await handleIntersection([{ isIntersecting: true }]);
+      const status = document.getElementById('scroll-status') as HTMLElement;
+      const failure = status.textContent;
+      const finished = Promise.withResolvers<void>();
+      const observer = new dom.window.MutationObserver(() => finished.resolve());
+      observer.observe(document.getElementById('action-list') as HTMLElement, { childList: true });
+      (document.querySelector('a[rel="next"]') as HTMLAnchorElement).click();
+      await finished.promise;
+      observer.disconnect();
+      const loaded = (document.querySelector('#action-list a') as HTMLAnchorElement).textContent;
+      const emptyHidden = (document.querySelector('[data-scroll-empty]') as HTMLElement).hidden;
+      dom.window.close();
+
+      expect(failure).toContain('הטעינה נכשלה');
+      expect(loaded).toBe('Edited page');
+      expect(emptyHidden).toBe(true);
+      expect(fetchPage).toHaveBeenCalledTimes(2);
     });
 
     it('handles an empty run index, an invalid cursor, and failed reads', async () => {
