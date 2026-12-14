@@ -46,12 +46,14 @@ export function prettyNumericValue(number: string, currencyCode: CurrencyCode = 
   return `${sumStr}${orderOfMagmitude ? ` [[${orderOfMagmitude}]]` : ''} [[${currencyName[currencyCode]}]]`;
 }
 
-export function getLocalDate(dateString: string): string {
+export function getLocalDate(dateString: string, timeZone?: string): string {
   const date = new Date(dateString);
   if (Number.isNaN(+date)) {
     return '';
   }
-  return date.toLocaleString('he', { month: 'long', day: 'numeric', year: 'numeric' });
+  return date.toLocaleString('he', {
+    month: 'long', day: 'numeric', year: 'numeric', timeZone,
+  });
 }
 
 export function getLocalTimeAndDate(dateString: string): string {

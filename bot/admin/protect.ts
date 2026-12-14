@@ -6,6 +6,7 @@ import { ArticleLog } from './types';
 import pagesWithoutProtectInMainPage from './pagesWithoutProtectInMainPage';
 import pagesWithCopyrightIssuesInMainPage from './pagesWithCopyrightIssuesInMainPage';
 import WikiApi, { IWikiApi } from '../wiki/WikiApi';
+import mainPageTemplates from '../wiki/mainPageTemplates';
 import { logger } from '../utilities/logger';
 import { type PageInfo } from '../types';
 
@@ -20,12 +21,7 @@ function getMonthTemplates(month: number, year: number, startWithDay = 1) {
   return dates;
 }
 
-const templates = [
-  'תבנית:הידעת?',
-  'תבנית:ערך מומלץ',
-  'תבנית:ציטוט יומי',
-  'תבנית:תמונה מומלצת',
-];
+const templates = Object.values(mainPageTemplates);
 
 const months = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 

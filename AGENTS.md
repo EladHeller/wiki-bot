@@ -21,6 +21,11 @@ Hebrew Wikipedia/Wikidata bot on AWS Lambda (`nodejs24.x`). Read `package.json`,
 
 - Verify pricing, idle and peak usage, and the account's remaining Free Tier before introducing AWS resources. State the expected cost and what may incur charges.
 
+## Reading Wikipedia
+
+- To check whether pages or dated templates exist, pass their exact titles to `IWikiApi.info` and use the `missing` flag.
+- To extract usernames from user-page links or `{{א}}` in wikitext, read with `IWikiApi.articleContent` and reuse `parseMembers` from `bot/maintenance/inactiveKnowledgeExperts/memberships.ts`. Use rendered HTML only when the feature needs rendered output.
+
 ## When to load skills
 
 - `wiki-bot-dependencies`: changing `package.json` or production dependencies
