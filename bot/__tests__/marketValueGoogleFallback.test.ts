@@ -1,5 +1,5 @@
 import {
-  describe, expect, it, jest,
+  afterEach, beforeEach, describe, expect, it, jest,
 } from '@jest/globals';
 import { companyListing } from '../usMarketValue/listings';
 
@@ -29,8 +29,24 @@ const html = (quote = `Closed: ${day} · USD`, price = '$338.65', amount = '5.08
   `<main><div><span class="N6SYTe">${price}</span><div class="jZZ2de">${quote}</div></div>
   <div><div>Mkt. cap</div><div>${amount}</div></div></main>`
 );
+const found = {
+  status: () => 200,
+  headers: () => ({}),
+  ok: () => true,
+  url: () => `${base}AAPL:NASDAQ`,
+  text: async () => html(),
+};
+const empty = { values: new Map() };
 
 describe('google Finance fallback', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it('validates exchange and resolves local dates', () => {
     expect(readGoogleQuote(html(), `${base}AAPL:NASDAQ`, aapl, now)).toStrictEqual({
       marketCap: '5.08 [[טריליון]]', currency: 'USD', day: '2026-12-11',
@@ -66,18 +82,13 @@ describe('google Finance fallback', () => {
   });
 
   it('keeps prior successful values when a browser run hits a rate limit', async () => {
-    goto.mockResolvedValueOnce({
-      status: () => 200,
-      headers: () => ({}),
-      ok: () => true,
-      url: () => `${base}AAPL:NASDAQ`,
-      text: async () => html(),
-    });
-    goto.mockResolvedValueOnce({ status: () => 429 });
+    goto.mockResolvedValueOnce(found).mockResolvedValueOnce({ status: () => 429, headers: () => ({}) });
     const result = await fetchGoogleValues([aapl, unknown, aapl], AbortSignal.timeout(15_000));
 
-    expect(result.size).toBe(1);
-    expect(result.get(aapl.id)?.marketCap).toBe('5.08 [[טריליון]]');
+    expect([...result.values]).toStrictEqual([[aapl.id, expect.objectContaining({ marketCap: '5.08 [[טריליון]]' })]]);
+    expect(result.pause).toStrictEqual({
+      candidates: [unknown, aapl], stoppedAt: expect.any(Number), retryAfter: undefined,
+    });
     expect(goto).toHaveBeenCalledTimes(2);
     expect(goto.mock.calls[1][0]).toBe('https://www.google.com/finance?q=AAPL&hl=en');
     expect(close).toHaveBeenCalledWith();
@@ -109,11 +120,31 @@ describe('google Finance fallback', () => {
       text: async () => '<title>Verifying...</title>',
     });
 
-    const blocked = await fetchGoogleValues([aapl, unknown, aapl, unknown], AbortSignal.timeout(15_000));
+    const blocked = await fetchGoogleValues([aapl, unknown, aapl, unknown, aapl], AbortSignal.timeout(15_000));
 
-    expect(blocked).toStrictEqual(new Map());
-    await expect(fetchGoogleValues([], AbortSignal.timeout(15_000))).resolves.toStrictEqual(new Map());
-    await expect(fetchGoogleValues([aapl], AbortSignal.abort())).resolves.toStrictEqual(new Map());
+    expect(blocked).toStrictEqual({ ...empty, pause: { candidates: [unknown, aapl], stoppedAt: expect.any(Number) } });
+    expect(goto).toHaveBeenCalledTimes(4);
+    await expect(fetchGoogleValues([], AbortSignal.timeout(15_000))).resolves.toStrictEqual(empty);
+    await expect(fetchGoogleValues([aapl], AbortSignal.abort())).resolves.toStrictEqual(empty);
+  });
+
+  it.each([
+    [503, '1200', +now + 1_200_000],
+    [429, 'Sun, 13 Dec 2026 20:30:00 GMT', +now + 1_800_000],
+  ])('resumes after Retry-After from HTTP %s', async (status, header, retryAfter) => {
+    jest.spyOn(Date, 'now').mockReturnValue(+now);
+    goto.mockResolvedValueOnce({ status: () => status, headers: () => ({ 'retry-after': header }) });
+
+    await expect(fetchGoogleValues([aapl], AbortSignal.timeout(15_000))).resolves.toStrictEqual({
+      ...empty, pause: { candidates: [aapl], stoppedAt: +now, retryAfter },
+    });
+  });
+
+  it('stops without a continuation on an access denial without Retry-After', async () => {
+    goto.mockResolvedValueOnce({ status: () => 403, headers: () => ({}) });
+
+    await expect(fetchGoogleValues([aapl, unknown], AbortSignal.timeout(15_000))).resolves.toStrictEqual(empty);
+    expect(goto).toHaveBeenCalledTimes(1);
   });
 
   it('stops between lookups when the deadline is reached', async () => {
@@ -123,7 +154,7 @@ describe('google Finance fallback', () => {
       return { status: () => 404, headers: () => ({}), ok: () => false };
     });
 
-    await expect(fetchGoogleValues([aapl, unknown], controller.signal)).resolves.toStrictEqual(new Map());
+    await expect(fetchGoogleValues([aapl, unknown], controller.signal)).resolves.toStrictEqual(empty);
   });
 
   it('checks the deadline again after pacing', async () => {
@@ -134,6 +165,6 @@ describe('google Finance fallback', () => {
       return value as T;
     });
 
-    await expect(fetchGoogleValues([aapl], controller.signal)).resolves.toStrictEqual(new Map());
+    await expect(fetchGoogleValues([aapl], controller.signal)).resolves.toStrictEqual(empty);
   });
 });

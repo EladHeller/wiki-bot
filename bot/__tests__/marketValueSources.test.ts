@@ -25,6 +25,7 @@ const value = {
   marketCap: '1 [[מיליארד]]', currency: 'USD' as const, day: '2026-12-11',
 };
 const directory = new Map([['AAPL', 'NASDAQ']]);
+const empty = { values: new Map() };
 
 describe('uS market value source orchestration', () => {
   beforeEach(() => {
@@ -34,15 +35,20 @@ describe('uS market value source orchestration', () => {
     jest.mocked(fetchClosingQuote).mockResolvedValue(undefined);
     jest.mocked(fetchMarketSession).mockResolvedValue(undefined);
     jest.mocked(parseBulkMarketValue).mockReturnValue(undefined);
-    jest.mocked(fetchGoogleValues).mockResolvedValue(new Map());
+    jest.mocked(fetchGoogleValues).mockResolvedValue(empty);
   });
 
   it('uses Google only for gaps and does not switch a foreign listing to USD', async () => {
     jest.mocked(fetchClosingQuote).mockResolvedValueOnce(value);
-    jest.mocked(fetchGoogleValues).mockResolvedValue(new Map([['SAP', value]]));
+    jest.mocked(fetchGoogleValues).mockResolvedValue({
+      values: new Map([['SAP', value]]),
+      pause: { candidates: [{ id: 'MSFT', ticker: 'MSFT', listing: 'MSFT:NASDAQ' }], stoppedAt: 0 },
+    });
 
-    await expect(collectMarketValues(['AAPL', 'SAP', 'MSFT'], { SAP: 'value [[אירו]]' }))
-      .resolves.toStrictEqual(new Map([['AAPL', value], ['SAP', value]]));
+    await expect(collectMarketValues(['AAPL', 'SAP', 'MSFT'], { SAP: 'value [[אירו]]' })).resolves.toStrictEqual({
+      values: new Map([['AAPL', value], ['SAP', value]]),
+      pause: { candidates: [{ id: 'MSFT', ticker: 'MSFT', listing: 'MSFT:NASDAQ' }], stoppedAt: 0 },
+    });
     expect(companyListing).toHaveBeenCalledWith('SAP', 'EUR', directory);
     expect(fetchClosingQuote).toHaveBeenCalledTimes(2);
     expect(fetchGoogleValues).toHaveBeenCalledWith([
@@ -57,7 +63,7 @@ describe('uS market value source orchestration', () => {
     jest.mocked(fetchMarketSession).mockRejectedValue(new Error('no session'));
     jest.mocked(fetchGoogleValues).mockRejectedValue(new Error('no browser'));
 
-    await expect(collectMarketValues(['AAPL'], {})).resolves.toStrictEqual(new Map());
+    await expect(collectMarketValues(['AAPL'], {})).resolves.toStrictEqual(empty);
     expect(fetchClosingQuote).not.toHaveBeenCalled();
   });
 
@@ -66,7 +72,7 @@ describe('uS market value source orchestration', () => {
       .mockRejectedValueOnce(new Error('other failure'));
     const tickers = Array.from({ length: 12 }, (_, i) => `Q${i}`);
 
-    await expect(collectMarketValues(tickers, {})).resolves.toStrictEqual(new Map());
+    await expect(collectMarketValues(tickers, {})).resolves.toStrictEqual(empty);
     expect(fetchClosingQuote).toHaveBeenCalledTimes(8);
     expect(jest.mocked(fetchGoogleValues).mock.calls[0][0]).toHaveLength(tickers.length);
   });
@@ -76,7 +82,7 @@ describe('uS market value source orchestration', () => {
     jest.mocked(fetchBulk).mockResolvedValue(new Map([['AAPL', snapshot]]));
     jest.mocked(parseBulkMarketValue).mockReturnValueOnce(value);
 
-    await expect(collectMarketValues(['AAPL', 'MISSING'], {})).resolves.toStrictEqual(new Map([['AAPL', value]]));
+    await expect(collectMarketValues(['AAPL', 'MISSING'], {})).resolves.toStrictEqual({ values: new Map([['AAPL', value]]) });
 
     expect(fetchClosingQuote).toHaveBeenCalledTimes(1);
     expect(fetchClosingQuote).toHaveBeenCalledWith('MISSING', undefined, expect.any(AbortSignal));

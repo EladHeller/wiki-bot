@@ -7,7 +7,19 @@ import getChromiumLaunchOptions from '../utilities/playwright';
 import { companyListing, normalizeListing, normalizeSymbol } from './listings';
 import { MarketValue } from './templateData';
 
-type Listing = ReturnType<typeof companyListing>;
+type Listing = Pick<ReturnType<typeof companyListing>, 'id' | 'ticker' | 'listing'>;
+
+export type GooglePause = {
+  candidates: Listing[];
+  stoppedAt: number;
+  retryAfter?: number;
+};
+
+export type GoogleResult = {
+  values: Map<string, MarketValue>;
+  pause?: GooglePause;
+};
+
 export const googleOrigin = 'https://www.google.com';
 
 export function readGoogleQuote(
@@ -53,9 +65,14 @@ export function readGoogleQuote(
   }
 }
 
-export default async function fetchGoogleValues(candidates: Listing[], signal: AbortSignal) {
+function retryAfterTime(header: string, now: number) {
+  const time = /^\d+$/.test(header) ? now + Number(header) * 1_000 : Date.parse(header);
+  return Number.isFinite(+new Date(time)) ? time : undefined;
+}
+
+export default async function fetchGoogleValues(candidates: Listing[], signal: AbortSignal): Promise<GoogleResult> {
   const values = new Map<string, MarketValue>();
-  if (!candidates.length || signal.aborted) return values;
+  if (!candidates.length || signal.aborted) return { values };
 
   const browser = await chromium.launch(getChromiumLaunchOptions());
   try {
@@ -65,7 +82,7 @@ export default async function fetchGoogleValues(candidates: Listing[], signal: A
     ));
     const page = await context.newPage();
     let nextStart = 0;
-    for (const candidate of candidates) {
+    for (const [index, candidate] of candidates.entries()) {
       if (signal.aborted) break;
       await delay(Math.max(0, nextStart - Date.now()));
       if (signal.aborted) break;
@@ -75,15 +92,27 @@ export default async function fetchGoogleValues(candidates: Listing[], signal: A
         : `${googleOrigin}/finance?q=${encodeURIComponent(candidate.id)}&hl=en`;
       try {
         const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 16_000 });
-        if (response && ([403, 429].includes(response.status()) || response.headers()['retry-after'])) {
-          logger.logWarning(`Google Finance limited requests (HTTP ${response.status()})`);
+        const status = response?.status();
+        const retryAfter = response?.headers()['retry-after'];
+        if (status === 429 || retryAfter) {
+          logger.logWarning(`Google Finance limited requests (HTTP ${status})`);
+          const stoppedAt = Date.now();
+          return {
+            values,
+            pause: {
+              candidates: candidates.slice(index), stoppedAt, retryAfter: retryAfterTime(retryAfter ?? '', stoppedAt),
+            },
+          };
+        }
+        if (status === 403) {
+          logger.logWarning(`Google Finance denied access (HTTP ${status}); skipped ${candidates.length - index} tickers`);
           break;
         }
         if (response?.ok()) {
           const html = await response.text();
           if (/<title[^>]*>[^<]*(verifying|before you continue|unusual traffic)/i.test(html)) {
             logger.logWarning(`Google Finance returned verification for ${candidate.id}`);
-            break;
+            return { values, pause: { candidates: candidates.slice(index), stoppedAt: Date.now() } };
           }
           const value = readGoogleQuote(html, response.url(), candidate);
           if (value) values.set(candidate.id, value);
@@ -93,7 +122,7 @@ export default async function fetchGoogleValues(candidates: Listing[], signal: A
         logger.logWarning(`Google Finance lookup failed for ${candidate.id}: ${String(error)}`);
       }
     }
-    return values;
+    return { values };
   } finally {
     await browser.close();
   }
