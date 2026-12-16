@@ -1,6 +1,6 @@
 import { promiseSequence } from '../utilities';
 import { logger } from '../utilities/logger';
-import fetchGoogleValues from './googleFallback';
+import fetchGoogleValues, { GoogleResult } from './googleFallback';
 import { companyListing, fetchDirectories } from './listings';
 import {
   fetchBulk, fetchClosingQuote, fetchMarketSession, parseBulkMarketValue, StocksScoresRateLimitError,
@@ -50,10 +50,10 @@ export default async function collectMarketValues(tickers: string[], old: Record
   }
 
   const google = await fetchGoogleValues(candidates.filter(({ id }) => !primary.has(id)), deadline)
-    .catch((error) => {
+    .catch((error): GoogleResult => {
       logger.logWarning(`Google Finance browser unavailable: ${String(error)}`);
-      return new Map<string, MarketValue>();
+      return { values: new Map() };
     });
-  console.log(`Market values: ${primary.size} StocksScores (${feedCount} bulk), ${google.size} Google Finance, ${tickers.length} tickers`);
-  return new Map([...primary, ...google]);
+  console.log(`Market values: ${primary.size} StocksScores (${feedCount} bulk), ${google.values.size} Google Finance, ${tickers.length} tickers`);
+  return { ...google, values: new Map([...primary, ...google.values]) };
 }

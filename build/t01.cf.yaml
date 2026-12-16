@@ -126,6 +126,9 @@ Resources:
           RUN_HISTORY_TOOL_NAME: !Ref WikiRunToolName
           RUN_HISTORY_TABLE: !Ref RunHistoryTable
           RUN_HISTORY_REGION: !Ref AWS::Region
+          MARKET_VALUE_RETRY_GROUP: !Ref UsStocksRetryScheduleGroup
+          MARKET_VALUE_RETRY_ROLE_ARN: !GetAtt UsStocksRetryTargetRole.Arn
+          MARKET_VALUE_RETRY_DLQ_ARN: !GetAtt GeneralDlqQueue.Arn
 
   UsStocksFunctionRole:
     Type: AWS::IAM::Role
@@ -150,6 +153,49 @@ Resources:
               - Action: sqs:SendMessage
                 Resource: !GetAtt GeneralDlqQueue.Arn
                 Effect: Allow
+        - PolicyName: ScheduleMarketValueRetries
+          PolicyDocument:
+            Version: 2012-10-17
+            Statement:
+              - Effect: Allow
+                Action: scheduler:CreateSchedule
+                Resource: !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${UsStocksRetryScheduleGroup}/market-value-*'
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt UsStocksRetryTargetRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: scheduler.amazonaws.com
+
+  UsStocksRetryScheduleGroup:
+    Type: AWS::Scheduler::ScheduleGroup
+
+  UsStocksRetryTargetRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn: !GetAtt UsStocksRetryScheduleGroup.Arn
+      Policies:
+        - PolicyName: InvokeMarketValueBot
+          PolicyDocument:
+            Version: 2012-10-17
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:US-stocks-browser-function'
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt GeneralDlqQueue.Arn
 
   UsStocksFunctionSchedule:
     Type: AWS::Events::Rule

@@ -1,13 +1,18 @@
 import {
-  beforeEach, describe, expect, it, jest,
+  afterEach, beforeEach, describe, expect, it, jest,
 } from '@jest/globals';
 import type { MarketValue } from '../usMarketValue/templateData';
+import type { GoogleRetry } from '../usMarketValue/googleRetry';
 import type { WikiPage } from '../types';
+import { withRun } from '../runHistory/identity';
+import { logger } from '../utilities/logger';
 
 jest.unstable_mockModule('../API/googleFinanceApi', () => ({
   getTickerFromWikiPage: jest.fn((page: WikiPage) => page.title),
 }));
 jest.unstable_mockModule('../usMarketValue/sources', () => ({ default: jest.fn() }));
+jest.unstable_mockModule('../usMarketValue/googleFallback', () => ({ default: jest.fn() }));
+jest.unstable_mockModule('../usMarketValue/googleRetry', () => ({ default: jest.fn() }));
 jest.unstable_mockModule('../wiki/WikiApi', () => ({ default: jest.fn() }));
 jest.unstable_mockModule('../wiki/SharedWikiApiFunctions', () => ({ getGoogleFinanceLinks: jest.fn() }));
 jest.unstable_mockModule('../wiki/WikidataSparql', () => ({ companiesWithTicker: jest.fn() }));
@@ -15,6 +20,8 @@ jest.unstable_mockModule('../decorators/botLoggerDecorator', () => ({ default: j
 
 const { getTickerFromWikiPage } = await import('../API/googleFinanceApi');
 const { default: collectMarketValues } = await import('../usMarketValue/sources');
+const { default: fetchGoogleValues } = await import('../usMarketValue/googleFallback');
+const { default: scheduleGoogleRetry } = await import('../usMarketValue/googleRetry');
 const { getGoogleFinanceLinks } = await import('../wiki/SharedWikiApiFunctions');
 const { companiesWithTicker } = await import('../wiki/WikidataSparql');
 const { default: WikiApi } = await import('../wiki/WikiApi');
@@ -27,6 +34,16 @@ const value: MarketValue = {
 };
 const apple = { title: 'AAPL' } as WikiPage;
 const microsoft = { title: 'MSFT' } as WikiPage;
+const context = { invokedFunctionArn: 'arn:aws:lambda:us-east-1:123456789012:function:US-stocks-browser-function' };
+const pause = { candidates: [{ id: 'MSFT', ticker: 'MSFT', listing: 'MSFT:NASDAQ' }], stoppedAt: 500 };
+const retry: GoogleRetry = {
+  kind: 'google-finance-retry',
+  parentRunId: 'first-run',
+  runId: 'retry-run',
+  attempt: 1,
+  firstStoppedAt: 100,
+  candidates: [{ id: 'AAPL', ticker: 'AAPL', listing: 'AAPL:NASDAQ' }, ...pause.candidates],
+};
 let api: any;
 
 describe('usMarketValue', () => {
@@ -44,10 +61,15 @@ describe('usMarketValue', () => {
     };
     jest.mocked(WikiApi).mockReturnValue(api);
     jest.mocked(getGoogleFinanceLinks).mockResolvedValue({ a: apple, m: microsoft });
-    jest.mocked(collectMarketValues).mockResolvedValue(new Map([['AAPL', value], ['MSFT', value]]));
+    jest.mocked(collectMarketValues).mockResolvedValue({ values: new Map([['AAPL', value], ['MSFT', value]]) });
+    jest.mocked(scheduleGoogleRetry).mockResolvedValue({ runId: 'next-run', time: '2026-12-16T06:55:00.000Z' });
     jest.mocked(companiesWithTicker).mockResolvedValue([]);
     jest.mocked(getTickerFromWikiPage).mockImplementation((page) => page.title);
     jest.spyOn(console, 'log').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   describe('market cap template updates', () => {
@@ -85,9 +107,9 @@ describe('usMarketValue', () => {
 }}`,
         revid: 123,
       });
-      jest.mocked(collectMarketValues).mockResolvedValue(new Map([
-        ['AAPL', value], ['MSFT', value], ['META', value],
-      ]));
+      jest.mocked(collectMarketValues).mockResolvedValue({
+        values: new Map([['AAPL', value], ['MSFT', value], ['META', value]]),
+      });
       await usMarketValueBot();
       const content = api.edit.mock.calls[0][2];
 
@@ -103,7 +125,7 @@ describe('usMarketValue', () => {
       await expect(usMarketValueBot()).rejects.toThrow('No valid market-cap tickers');
       expect(api.articleContent).not.toHaveBeenCalled();
 
-      jest.mocked(collectMarketValues).mockResolvedValue(new Map());
+      jest.mocked(collectMarketValues).mockResolvedValue({ values: new Map() });
 
       await expect(usMarketValueBot()).rejects.toThrow('No valid market caps');
       expect(api.edit).not.toHaveBeenCalled();
@@ -127,6 +149,91 @@ describe('usMarketValue', () => {
       await usMarketValueBot();
 
       expect(api.edit).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('google Finance retries', () => {
+    it('publishes the normal updates and schedules a retry for the interrupted part', async () => {
+      jest.mocked(collectMarketValues).mockResolvedValue({ values: new Map([['AAPL', value]]), pause });
+
+      await withRun('first-run', () => usMarketValueBot(undefined, context));
+
+      expect(api.edit).toHaveBeenCalledTimes(1);
+      expect(scheduleGoogleRetry).toHaveBeenCalledWith('first-run', 1, 500, pause, context.invokedFunctionArn);
+    });
+
+    it('schedules the retry even when the normal run has no values to publish', async () => {
+      jest.mocked(collectMarketValues).mockResolvedValue({ values: new Map(), pause });
+
+      await withRun('first-run', () => usMarketValueBot(undefined, context));
+
+      expect(api.edit).not.toHaveBeenCalled();
+      expect(scheduleGoogleRetry).toHaveBeenCalledWith('first-run', 1, 500, pause, context.invokedFunctionArn);
+    });
+
+    it('logs an unsuccessful schedule request with the pending symbols', async () => {
+      const errorLog = jest.spyOn(logger, 'logError');
+      jest.mocked(collectMarketValues).mockResolvedValue({ values: new Map(), pause });
+      jest.mocked(scheduleGoogleRetry).mockRejectedValueOnce(new Error('scheduler unavailable'));
+
+      await withRun('first-run', () => usMarketValueBot(undefined, context));
+
+      expect(errorLog).toHaveBeenCalledWith(expect.stringMatching(/scheduler unavailable.*MSFT/));
+    });
+
+    it('logs the interrupted symbols for a local run and for an invocation without a run id', async () => {
+      const warning = jest.spyOn(logger, 'logWarning');
+      jest.mocked(collectMarketValues).mockResolvedValue({ values: new Map(), pause });
+
+      await usMarketValueBot(undefined, context);
+      await withRun('first-run', () => usMarketValueBot());
+
+      expect(warning).toHaveBeenCalledTimes(2);
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining('1 tickers pending: MSFT'));
+      expect(scheduleGoogleRetry).not.toHaveBeenCalled();
+    });
+
+    it('only looks up the pending listings and passes the new remainder to the last retry', async () => {
+      const info = jest.spyOn(logger, 'logInfo');
+      jest.replaceProperty(process, 'env', { ...process.env, RUN_HISTORY_TOOL_NAME: 'sapper-bot-runs' });
+      jest.mocked(fetchGoogleValues).mockResolvedValue({ values: new Map([['AAPL', value]]), pause });
+
+      await usMarketValueBot(retry, context);
+
+      expect([getGoogleFinanceLinks, collectMarketValues].map((fn) => jest.mocked(fn).mock.calls.length))
+        .toStrictEqual([0, 0]);
+      expect(fetchGoogleValues).toHaveBeenCalledWith(retry.candidates, expect.any(AbortSignal));
+      expect(api.edit).toHaveBeenCalledWith(template, 'עדכון', expect.stringContaining('|MSFT=old'), 123);
+      expect(info.mock.calls.flat()).toStrictEqual([
+        expect.stringContaining('/run/first-run|'),
+        'Google Finance tickers without a quote (1): MSFT',
+        expect.stringContaining('/run/next-run|'),
+      ]);
+      expect(scheduleGoogleRetry).toHaveBeenCalledWith('first-run', 2, 100, pause, context.invokedFunctionArn);
+    });
+
+    it('rebases a conflicting edit without repeating the Google lookups', async () => {
+      jest.mocked(fetchGoogleValues).mockResolvedValue({ values: new Map([['AAPL', value], ['MSFT', value]]) });
+      api.edit.mockResolvedValueOnce({ error: { code: 'editconflict' } });
+      api.articleContent.mockResolvedValue({ content: '{{#switch: {{{ID}}}| GOOG = saved by another run}}', revid: 124 })
+        .mockResolvedValueOnce({ content: '{{#switch: {{{ID}}}| GOOG = old}}', revid: 123 });
+
+      await usMarketValueBot(retry, context);
+
+      expect(fetchGoogleValues).toHaveBeenCalledTimes(1);
+      expect(api.edit).toHaveBeenLastCalledWith(template, 'עדכון', expect.stringContaining('saved by another run'), 124);
+      expect(api.purge).toHaveBeenCalledTimes(1);
+      expect(scheduleGoogleRetry).not.toHaveBeenCalled();
+    });
+
+    it('preserves the data and ends after the second retry is blocked', async () => {
+      jest.mocked(fetchGoogleValues).mockResolvedValue({ values: new Map(), pause });
+
+      await usMarketValueBot({ ...retry, attempt: 2, candidates: pause.candidates }, context);
+
+      expect(api.articleContent).not.toHaveBeenCalled();
+      expect(api.edit).not.toHaveBeenCalled();
+      expect(scheduleGoogleRetry).not.toHaveBeenCalled();
     });
   });
 
