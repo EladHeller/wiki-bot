@@ -22,6 +22,20 @@ export type GoogleResult = {
 
 export const googleOrigin = 'https://www.google.com';
 
+function readHsbcMarketCap(document: Document) {
+  const priceText = document.querySelector('main .N6SYTe')?.textContent?.trim() ?? '';
+  const sharesText = [...document.querySelectorAll('main div')].find((element) => (
+    element.textContent?.trim() === 'Shares outstanding' && element.nextElementSibling
+  ))?.nextElementSibling?.textContent?.trim() ?? '';
+  const price = priceText.match(/^GBX\s+(\d+(?:,\d{3})*(?:\.\d+)?)$/);
+  const shares = sharesText.match(/^(\d+(?:\.\d+)?)B$/);
+  if (!price || !shares) return undefined;
+
+  const billionsOfPounds = (Number(price[1].replaceAll(',', '')) / 100) * Number(shares[1]);
+  if (!Number.isFinite(billionsOfPounds) || billionsOfPounds <= 0) return undefined;
+  return { number: `${billionsOfPounds.toFixed(1)} [[מיליארד]]`, currency: 'GBP' as const };
+}
+
 export function readGoogleQuote(
   html: string,
   url: string,
@@ -43,19 +57,20 @@ export function readGoogleQuote(
     const quoteTime = document.querySelector('main .jZZ2de');
     const label = quoteTime?.textContent?.trim().replace(/\s+/g, ' ') ?? '';
     // eslint-disable-next-line max-len
-    const match = label.match(/^(Closed: ?)?([A-Z][a-z]{2} \d{1,2}), (\d{1,2}:\d{2}:\d{2} [AP]M GMT([+-]\d{1,2})(?::(\d{2}))?) · ([A-Z]{3})$/);
+    const match = label.match(/^(?:Closed: ?)?([A-Z][a-z]{2} \d{1,2}), (\d{1,2}:\d{2}:\d{2} [AP]M (?:UTC|GMT(?:([+-]\d{1,2})(?::(\d{2}))?)?)) · ([A-Z]{3})$/);
     if (!match) return undefined;
 
-    const marketCap = parseStockDocument(document, url)?.marketCap;
-    if (!marketCap || marketCap.currency !== match[6]) return undefined;
-    const offset = (Number(match[4]) * 60 + (match[4][0] === '-' ? -1 : 1) * Number(match[5] ?? 0))
-      * 60_000;
+    const [, monthDay, time, hours = '+0', minutes = '0', quoteCurrency] = match;
+    const hsbcInPence = actual === 'HSBA:LON' && quoteCurrency === 'GBX';
+    const marketCap = hsbcInPence ? readHsbcMarketCap(document) : parseStockDocument(document, url)?.marketCap;
+    if (!marketCap || marketCap.currency !== (hsbcInPence ? 'GBP' : quoteCurrency)) return undefined;
+    const offset = (Number(hours) * 60 + (hours[0] === '-' ? -1 : 1) * Number(minutes)) * 60_000;
     const localNow = new Date(+now + offset);
     let year = localNow.getUTCFullYear();
-    let quoteDate = new Date(`${match[2]}, ${year} ${match[3]}`);
+    let quoteDate = new Date(`${monthDay}, ${year} ${time}`);
     if (quoteDate > now) {
       year -= 1;
-      quoteDate = new Date(`${match[2]}, ${year} ${match[3]}`);
+      quoteDate = new Date(`${monthDay}, ${year} ${time}`);
     }
     if (!Number.isFinite(+quoteDate)) return undefined;
     const day = new Date(+quoteDate + offset).toISOString().slice(0, 10);

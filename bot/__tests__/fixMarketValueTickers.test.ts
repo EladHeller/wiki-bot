@@ -19,7 +19,7 @@ function wiki() {
     ['סיקס פלאגס', { content: makePage('SIX'), revid: 2 }],
     ['אאוטבריין', { content: makePage('OB', '|OB'), revid: 3 }],
     ['ריווק רובוטיקס', { content: `${makePage('RWLK', '|RWLK|ReWalk Robotics')}\n{{נאסד"ק|RWLK}}`, revid: 4 }],
-    ['HSBC', { content: makePage('HSBA'), revid: 5 }],
+    ['HSBC', { content: makePage('NYSE:HSBC', '|HSBC||NYSE'), revid: 5 }],
   ]);
   const articleContent = jest.fn<IWikiApi['articleContent']>(async (title) => (
     pages.get(title) ?? { content: '', revid: 0 }
@@ -75,6 +75,18 @@ describe('fix market value ticker templates', () => {
       '{{נאסד"ק|LFWD}}',
     ].join('\n'));
     expect(report).toHaveBeenCalledTimes(5);
+  });
+
+  it('restores HSBC market value and its date to the London listing', async () => {
+    const { api, pages, report } = wiki();
+
+    await fixMarketValueTickers(api, true, report);
+
+    expect(pages.get('HSBC')?.content).toBe([
+      `<!-- {{${cap}|NYSE:HSBC}} -->`,
+      `{{חברה מסחרית|שווי={{${cap}|HSBA}}|תאריך שווי שוק={{${cap}|HSBA|תאריך}}}}`,
+      `{{${info}|HSBA}}`,
+    ].join('\n'));
   });
 
   it.each([

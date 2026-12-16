@@ -21,7 +21,7 @@ const fixes = [
     title: 'ריווק רובוטיקס', from: 'RWLK', to: 'LFWD', exchange: 'NASDAQ',
   },
   {
-    title: 'HSBC', from: 'HSBA', to: 'HSBC', exchange: 'NYSE',
+    title: 'HSBC', from: 'NYSE:HSBC', to: 'HSBA', exchange: '',
   },
 ];
 
@@ -49,7 +49,7 @@ function fixArticle(content: string, {
   if (finance.length !== 1 || market.length !== 2) return undefined;
 
   const args = ({ invocation, rawName }: typeof calls[number]) => getTemplateArrayData(invocation, rawName, title);
-  const nextId = `${exchange}:${to}`;
+  const nextId = [exchange, to].filter(Boolean).join(':');
   const [info] = finance;
   const [current = '', label = '', currentExchange = '', ...extra] = args(info);
   const currentId = [currentExchange, current].filter(Boolean).join(':');
@@ -61,8 +61,9 @@ function fixArticle(content: string, {
     rest.length || ![from, nextId].includes(id)
   ))) return undefined;
 
+  const financeArgs = exchange ? [to, label, exchange] : [to, label].filter(Boolean);
   const changes = [
-    { ...info, after: templateFromArrayData([to, label, exchange], info.rawName) },
+    { ...info, after: templateFromArrayData(financeArgs, info.rawName) },
     ...market.map((call, index) => ({
       ...call, after: templateFromArrayData([nextId, ...marketArgs[index].slice(1)], call.rawName),
     })),

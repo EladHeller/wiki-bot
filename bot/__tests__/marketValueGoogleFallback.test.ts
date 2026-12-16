@@ -22,6 +22,7 @@ jest.unstable_mockModule('node:timers/promises', () => ({ setTimeout: jest.fn(as
 const { default: fetchGoogleValues, readGoogleQuote } = await import('../usMarketValue/googleFallback');
 const aapl = companyListing('NASDAQ:AAPL', 'USD', new Map());
 const unknown = companyListing('AAPL', 'USD', new Map());
+const hsbc = companyListing('HSBA', 'GBP', new Map());
 const base = 'https://www.google.com/finance/quote/';
 const now = new Date('2026-12-13T20:00:00Z');
 const day = 'Dec 11, 4:00:01 PM GMT-5';
@@ -29,6 +30,8 @@ const html = (quote = `Closed: ${day} · USD`, price = '$338.65', amount = '5.08
   `<main><div><span class="N6SYTe">${price}</span><div class="jZZ2de">${quote}</div></div>
   <div><div>Mkt. cap</div><div>${amount}</div></div></main>`
 );
+const hsbcHtml = (price: string, shares: string) => html('Dec 15, 4:47:04 PM UTC · GBX', price, '2.04T')
+  .replace('</main>', `<div><div>Shares outstanding</div><div>${shares}</div></div></main>`);
 const found = {
   status: () => 200,
   headers: () => ({}),
@@ -52,6 +55,36 @@ describe('google Finance fallback', () => {
       marketCap: '5.08 [[טריליון]]', currency: 'USD', day: '2026-12-11',
     });
     expect(readGoogleQuote(html(), `${base}AAPL:NASDAQ`, unknown, now)?.marketCap).toBe('5.08 [[טריליון]]');
+  });
+
+  it('accepts UTC without a numeric offset', () => {
+    const body = html('Dec 12, 4:00:01 PM UTC · USD');
+
+    expect(readGoogleQuote(body, `${base}AAPL:NASDAQ`, aapl, now)?.day).toBe('2026-12-12');
+  });
+
+  it('calculates HSBC market cap in pounds from its London quote and ordinary shares', () => {
+    const body = hsbcHtml('GBX\u00a01,208.60', '17.11B');
+
+    expect(readGoogleQuote(body, `${base}HSBA:LON`, hsbc, new Date('2026-12-16T07:00:00Z'))).toStrictEqual({
+      marketCap: '206.8 [[מיליארד]]', currency: 'GBP', day: '2026-12-15',
+    });
+  });
+
+  it.each([
+    hsbcHtml('USD 1,208.60', '17.11B'),
+    hsbcHtml('GBX 1,208.60', '—'),
+    hsbcHtml('GBX 1,208.60', '0B'),
+    hsbcHtml('GBX 1,208.60', '17.11B').replace('<span class="N6SYTe">GBX 1,208.60</span>', ''),
+    hsbcHtml('GBX 1,208.60', '17.11B').replace('<div>17.11B</div>', ''),
+  ])('skips the London listing when a required input is unusable %#', (body) => {
+    expect(readGoogleQuote(body, `${base}HSBA:LON`, hsbc, now)).toBeUndefined();
+  });
+
+  it('does not infer the currency of an unrelated GBX market cap', () => {
+    const spec = companyListing('LON:VOD', 'GBP', new Map());
+
+    expect(readGoogleQuote(hsbcHtml('GBX 80', '24.29B'), `${base}VOD:LON`, spec, now)).toBeUndefined();
   });
 
   it.each([
