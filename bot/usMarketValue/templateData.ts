@@ -11,12 +11,22 @@ export const dataTitle = `${templateTitle}/נתונים`;
 const switchName = '#switch: {{{ID}}}';
 export const tickerPattern = /^[0-9A-Za-z.\-:_]+$/;
 const aliases: Record<string, string> = { PANDORA: 'PNDORA', SWHC: 'SWBI' };
+const marketCapBands = [
+  [1e12, 'טריליון'], [1e9, 'מיליארד'], [1e6, 'מיליון'], [1e3, '1000 (מספר)|אלף'],
+] as const;
 
 export type MarketValue = {
   marketCap: string;
   currency: CurrencyCode;
   day: string;
 };
+
+export function formatMarketCap(amount: number): string | undefined {
+  const band = marketCapBands.find(([scale]) => amount >= scale);
+  if (!band || !Number.isFinite(amount)) return undefined;
+  const [scale, name] = band;
+  return `${(amount / scale).toFixed(2)} [[${name}]]`;
+}
 
 export function alternateId(ticker: string): string | undefined {
   return Object.hasOwn(aliases, ticker)

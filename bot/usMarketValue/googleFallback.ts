@@ -5,7 +5,7 @@ import { parseStockDocument } from '../API/googleFinanceApi';
 import { logger } from '../utilities/logger';
 import getChromiumLaunchOptions from '../utilities/playwright';
 import { companyListing, normalizeListing, normalizeSymbol } from './listings';
-import { MarketValue } from './templateData';
+import { formatMarketCap, MarketValue } from './templateData';
 
 type Listing = Pick<ReturnType<typeof companyListing>, 'id' | 'ticker' | 'listing'>;
 
@@ -22,18 +22,26 @@ export type GoogleResult = {
 
 export const googleOrigin = 'https://www.google.com';
 
-function readHsbcMarketCap(document: Document) {
-  const priceText = document.querySelector('main .N6SYTe')?.textContent?.trim() ?? '';
-  const sharesText = [...document.querySelectorAll('main div')].find((element) => (
-    element.textContent?.trim() === 'Shares outstanding' && element.nextElementSibling
-  ))?.nextElementSibling?.textContent?.trim() ?? '';
-  const price = priceText.match(/^GBX\s+(\d+(?:,\d{3})*(?:\.\d+)?)$/);
-  const shares = sharesText.match(/^(\d+(?:\.\d+)?)B$/);
-  if (!price || !shares) return undefined;
+function readHsbcQuoteData(script: HTMLScriptElement) {
+  const payload = script.textContent.match(/^AF_initDataCallback\(\{.*?data:(\[[\s\S]*\]), sideChannel: \{\}\}\);$/);
+  if (!payload) return undefined;
 
-  const billionsOfPounds = (Number(price[1].replaceAll(',', '')) / 100) * Number(shares[1]);
-  if (!Number.isFinite(billionsOfPounds) || billionsOfPounds <= 0) return undefined;
-  return { number: `${billionsOfPounds.toFixed(1)} [[מיליארד]]`, currency: 'GBP' as const };
+  try {
+    const quote: unknown = JSON.parse(payload[1])?.[0]?.[0];
+    // The quote data carries the price currency and market-cap currency in separate fields.
+    if (!Array.isArray(quote) || quote[12] !== 'GBX' || quote[13] !== 'HSBA:LON' || quote[27] !== 'GBP') return undefined;
+    return typeof quote[16] === 'number' ? formatMarketCap(quote[16]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readHsbcMarketCap(document: Document) {
+  for (const script of document.querySelectorAll<HTMLScriptElement>('script[class^="ds:"]')) {
+    const number = readHsbcQuoteData(script);
+    if (number) return { number, currency: 'GBP' as const };
+  }
+  return undefined;
 }
 
 export function readGoogleQuote(

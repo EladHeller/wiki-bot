@@ -30,8 +30,18 @@ const html = (quote = `Closed: ${day} · USD`, price = '$338.65', amount = '5.08
   `<main><div><span class="N6SYTe">${price}</span><div class="jZZ2de">${quote}</div></div>
   <div><div>Mkt. cap</div><div>${amount}</div></div></main>`
 );
-const hsbcHtml = (price: string, shares: string) => html('Dec 15, 4:47:04 PM UTC · GBX', price, '2.04T')
-  .replace('</main>', `<div><div>Shares outstanding</div><div>${shares}</div></div></main>`);
+const hsbcPage = html('Dec 16, 12:46:11 PM UTC · GBX', 'GBX 1,146.20', '197.12B');
+const hsbcData = (data: string) => (
+  `<script class="ds:8">AF_initDataCallback({key: 'ds:8', hash: '10', data:${data}, sideChannel: {}});</script>`
+);
+const hsbcHtml = (amount: number | string, currency = 'GBP', ticker = 'HSBA:LON', priceCurrency = 'GBX') => {
+  const quote = Array<unknown>(28).fill(null);
+  quote[12] = priceCurrency;
+  quote[13] = ticker;
+  quote[16] = amount;
+  quote[27] = currency;
+  return hsbcPage + hsbcData(JSON.stringify([[quote]]));
+};
 const found = {
   status: () => 200,
   headers: () => ({}),
@@ -63,28 +73,32 @@ describe('google Finance fallback', () => {
     expect(readGoogleQuote(body, `${base}AAPL:NASDAQ`, aapl, now)?.day).toBe('2026-12-12');
   });
 
-  it('calculates HSBC market cap in pounds from its London quote and ordinary shares', () => {
-    const body = hsbcHtml('GBX\u00a01,208.60', '17.11B');
+  it('reads HSBC market cap in pounds directly from the London quote data', () => {
+    const body = hsbcHtml(197_116_857_879.2114);
 
-    expect(readGoogleQuote(body, `${base}HSBA:LON`, hsbc, new Date('2026-12-16T07:00:00Z'))).toStrictEqual({
-      marketCap: '206.8 [[מיליארד]]', currency: 'GBP', day: '2026-12-15',
+    expect(readGoogleQuote(body, `${base}HSBA:LON`, hsbc, new Date('2026-12-16T13:00:00Z'))).toStrictEqual({
+      marketCap: '197.12 [[מיליארד]]', currency: 'GBP', day: '2026-12-16',
     });
   });
 
   it.each([
-    hsbcHtml('USD 1,208.60', '17.11B'),
-    hsbcHtml('GBX 1,208.60', '—'),
-    hsbcHtml('GBX 1,208.60', '0B'),
-    hsbcHtml('GBX 1,208.60', '17.11B').replace('<span class="N6SYTe">GBX 1,208.60</span>', ''),
-    hsbcHtml('GBX 1,208.60', '17.11B').replace('<div>17.11B</div>', ''),
-  ])('skips the London listing when a required input is unusable %#', (body) => {
+    hsbcPage,
+    `${hsbcPage}<script class="ds:8">unrecognized contents</script>`,
+    hsbcPage + hsbcData('[[invalid JSON]]'),
+    hsbcPage + hsbcData('[]'),
+    hsbcHtml(2_040_000_000_000, 'HKD'),
+    hsbcHtml(197_116_857_879, 'GBP', 'HSBC:NYSE'),
+    hsbcHtml(197_116_857_879, 'GBP', 'HSBA:LON', 'USD'),
+    hsbcHtml('197.12B'),
+    hsbcHtml(0),
+  ])('skips the London market cap when its quote data cannot be verified %#', (body) => {
     expect(readGoogleQuote(body, `${base}HSBA:LON`, hsbc, now)).toBeUndefined();
   });
 
   it('does not infer the currency of an unrelated GBX market cap', () => {
     const spec = companyListing('LON:VOD', 'GBP', new Map());
 
-    expect(readGoogleQuote(hsbcHtml('GBX 80', '24.29B'), `${base}VOD:LON`, spec, now)).toBeUndefined();
+    expect(readGoogleQuote(hsbcHtml(197_116_857_879), `${base}VOD:LON`, spec, now)).toBeUndefined();
   });
 
   it.each([

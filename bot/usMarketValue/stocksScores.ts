@@ -1,9 +1,6 @@
-import { MarketValue } from './templateData';
+import { formatMarketCap, MarketValue } from './templateData';
 
 const baseUrl = 'https://api.stocksscores.com/api/analysis';
-const bands = [
-  [1e12, 'טריליון'], [1e9, 'מיליארד'], [1e6, 'מיליון'], [1e3, '1000 (מספר)|אלף'],
-] as const;
 
 type BulkQuote = {
   symbol: string;
@@ -38,13 +35,6 @@ export async function fetchBulk(signal: AbortSignal): Promise<Map<string, BulkQu
 }
 
 type MarketSession = { day: string; closedAt: number };
-
-function formatMarketCap(amount: number): string | undefined {
-  const band = bands.find(([scale]) => amount >= scale);
-  if (!band || !Number.isFinite(amount)) return undefined;
-  const [scale, name] = band;
-  return `${(amount / scale).toFixed(2)} [[${name}]]`;
-}
 
 export function parseBulkMarketValue(row: BulkQuote | undefined, session: MarketSession | undefined) {
   if (!row || !session) return undefined;
