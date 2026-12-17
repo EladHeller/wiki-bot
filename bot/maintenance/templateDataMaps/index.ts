@@ -1,0 +1,90 @@
+import { withRun } from '../../runHistory/identity';
+import { contentFromPage } from '../../utilities';
+import WikiApi, { IWikiApi } from '../../wiki/WikiApi';
+import shabathProtectorDecorator from '../../decorators/shabathProtector';
+import {
+  analyzeTemplate, formatReport, mergeScopeTitles, TemplateAnalysis,
+} from './core';
+
+const REPORT_PAGE = 'ויקיפדיה:בוט/רענון maps ב-TemplateData';
+const SUMMARY = 'עדכון דוח רענון maps ב-TemplateData';
+const CATEGORY = 'תבניות מידע שמשתמשות בוויקינתונים';
+const SEARCH = 'insource:"#invoke:תבנית מידע"';
+const TEMPLATE_NAMESPACE = 10;
+
+type ReportApi = Pick<IWikiApi, 'categroyTitles' | 'searchPages' | 'pagesContent' | 'templateData'>;
+
+async function collectTitles(api: ReportApi): Promise<string[]> {
+  const categoryTitles: string[] = [];
+  for await (const batch of api.categroyTitles(CATEGORY, 500, String(TEMPLATE_NAMESPACE))) {
+    categoryTitles.push(...batch.map(({ title }) => title));
+  }
+  const searchTitles: string[] = [];
+  for await (const batch of api.searchPages(SEARCH, [TEMPLATE_NAMESPACE], 500)) {
+    searchTitles.push(...batch.map(({ title }) => title));
+  }
+  return mergeScopeTitles(categoryTitles, searchTitles);
+}
+
+export async function buildReport(api: ReportApi, date: string) {
+  const titles = await collectTitles(api);
+  const [templateData, contents] = await Promise.all([
+    api.templateData(titles),
+    api.pagesContent(titles),
+  ]);
+
+  const results: TemplateAnalysis[] = [];
+  const withoutTemplateData: string[] = [];
+  for (const title of titles) {
+    const data = templateData[title];
+    if (!data || data.missing != null || data.params === undefined) {
+      withoutTemplateData.push(title);
+    } else {
+      results.push(analyzeTemplate(title, contents[title] ?? '', data));
+    }
+  }
+
+  const report = formatReport(results, withoutTemplateData, date);
+  const additions = results.reduce((sum, result) => sum + result.additions.length, 0);
+  return {
+    templates: results.length,
+    withoutTemplateData: withoutTemplateData.length,
+    additions,
+    report,
+  };
+}
+
+const publishReport = shabathProtectorDecorator(async (report: string) => {
+  const api = WikiApi();
+  const page = await api.getPage(REPORT_PAGE);
+  if (page.missing != null) {
+    await api.create(REPORT_PAGE, SUMMARY, report);
+    return;
+  }
+  const { content, revid } = contentFromPage(page);
+  if (!revid) throw new Error(`Missing revision for report page: ${REPORT_PAGE}`);
+  if (content !== report) await api.edit(REPORT_PAGE, SUMMARY, report, revid);
+});
+
+async function reportTemplateDataMaps(dryRun: boolean) {
+  const date = new Date().toISOString().slice(0, 10);
+  const result = await buildReport(WikiApi(), date);
+  // Report-only mode: the only page ever edited is the report page itself.
+  if (!dryRun) await publishReport(result.report);
+  console.log(
+    `TemplateData maps report: ${result.additions} proposed additions `
+    + `across ${result.templates} templates `
+    + `(${result.withoutTemplateData} without TemplateData)`,
+  );
+  return result;
+}
+
+export async function main(
+  event?: { dryRun?: boolean; runId?: string },
+  context?: { getRemainingTimeInMillis(): number },
+) {
+  const { dryRun = false, runId } = event ?? {};
+  return withRun(runId, () => reportTemplateDataMaps(dryRun), {
+    botName: 'בוט רענון TemplateData', remainingMs: context?.getRemainingTimeInMillis(),
+  });
+}

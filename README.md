@@ -27,6 +27,31 @@ Invoke the Lambda with `{}` to create or update the report at `ויקיפדיה:
 `{"dryRun":true}` to return the report without editing Wikipedia. The monthly schedule on the 15th at 08:00 UTC is
 disabled for the POC.
 
+### TemplateData maps report
+
+The bot derives Wikidata property-to-parameter mappings for infobox templates from explicit
+`-ויקינתונים` invocation parameters and from the generic and personality infobox base profiles,
+then diffs them against each template's TemplateData `maps`. The scope is the union of
+קטגוריה:תבניות מידע שמשתמשות בוויקינתונים and a complementary `insource:"#invoke:תבנית מידע"`
+search in the template namespace, excluding documentation and sandbox subpages. Templates without
+TemplateData are listed in the report, not created.
+
+This is report-only: no template is ever edited. Conditional (`+`-only) and ambiguous mappings are
+reported separately, and existing `maps` entries that cannot be derived are never proposed for
+deletion. Automatic additive edits are a possible future phase, after the reports are trusted.
+
+Preview after `npm ci` with `USER_NAME` and `PASSWORD` set:
+
+```sh
+npm run build
+BASE_URL=https://he.wikipedia.org BOT_NAME=Sapper-bot node --input-type=module -e \
+  'import { main } from "./dist/maintenance/templateDataMaps/index.js"; const { report } = await main({ dryRun: true }); console.log(report);'
+```
+
+Invoke the Lambda with `{}` to create or update the report at `ויקיפדיה:בוט/רענון maps ב-TemplateData`.
+Invoke it with `{"dryRun":true}` to return the report without editing Wikipedia. The monthly
+schedule on the 15th at 08:00 UTC is disabled until the report is reviewed.
+
 ### AWS Architecture
 
 #### Scheduled Bots (e.g., Market Value, Kineret Level)
