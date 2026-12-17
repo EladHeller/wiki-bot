@@ -182,6 +182,7 @@ describe('closedDiscussionsArchiveBotModel', () => {
         targetedArchiveRegularArchiveMode: 'תבנית הועבר',
         addNewState: true,
         updateInDiscussionState: false,
+        archivePrefix: null,
       });
       expect(pages[1]).toStrictEqual({
         page: 'ויקיפדיה:בקשות',
@@ -192,6 +193,7 @@ describe('closedDiscussionsArchiveBotModel', () => {
         targetedArchiveRegularArchiveMode: 'ארכוב כפול',
         addNewState: false,
         updateInDiscussionState: true,
+        archivePrefix: null,
       });
     });
 
@@ -289,6 +291,29 @@ describe('closedDiscussionsArchiveBotModel', () => {
       const pages = await model.getPagesToArchive();
 
       expect(pages[0].targetedArchiveRegularArchiveMode).toBe('תבנית הועבר');
+    });
+
+    it('should parse the archive prefix column when present', async () => {
+      const tableContent = `{| class="wikitable" id="archive-config"
+! קישור לדף !! מצבים לארכוב !! ימים !! סוג ארכיון !! דף ניווט !! מצב ארכוב עם יעד !! הוספת מצב חדש !! עדכון מצב בדיון !! תחילית ארכיון
+|-
+| [[ויקיפדיה:סדנה לגרפיקה]] || טופל, בוצע || 9999 || תבנית ארכיון || [[ויקיפדיה:סדנה לגרפיקה/ארכיונים]] || תבנית הועבר || כן || || ארכיון
+|-
+| [[ויקיפדיה:סדנה לגרפיקה]] || לא טופל, לא בוצע || 9999 || תבנית ארכיון || [[ויקיפדיה:סדנה לגרפיקה/ארכיונים]] || תבנית הועבר || כן || ||  ארכיון_בקשות   שלא טופלו 
+|-
+| [[ויקיפדיה:בקשות מגמדים]] || בוצע || 7 || תבנית ארכיון || [[ויקיפדיה:בקשות מגמדים]] || || || ||
+|}`;
+
+      wikiApi.articleContent.mockResolvedValue({ content: tableContent, revid: 1 });
+      model = ClosedDiscussionsArchiveBotModel(wikiApi);
+
+      const pages = await model.getPagesToArchive();
+
+      expect(pages.map(({ archivePrefix }) => archivePrefix)).toStrictEqual([
+        'ארכיון',
+        'ארכיון בקשות שלא טופלו',
+        null,
+      ]);
     });
   });
 
@@ -1240,6 +1265,118 @@ Discussion content
       );
     });
 
+    it('should archive to the series matching the archive prefix', async () => {
+      const pageContent = `
+==Discussion 1==
+{{מצב|טופל}}
+Discussion content
+10:00, 1 בפברואר 2025 (IDT)
+`;
+
+      const navigatePageContent = `
+{{תיבת ארכיון|
+[[/ארכיון 52|52]]
+[[/ארכיון 53|53]]
+[[/ארכיון בקשות שלא טופלו 1|01]]
+[[/ארכיון בקשות שלא טופלו 2|02]]
+}}
+`;
+
+      wikiApi.articleContent.mockImplementation(async (title) => getMockArticle({
+        'TestPage/Navigate': { content: navigatePageContent, revid: 2 },
+        'TestPage/ארכיון 53': { content: 'Existing content', revid: 3 },
+        TestPage: { content: pageContent, revid: 1 },
+      }, title));
+      wikiApi.info.mockResolvedValueOnce([{}]);
+      model = ClosedDiscussionsArchiveBotModel(wikiApi);
+
+      await model.archive(
+        'TestPage',
+        [pageContent],
+        'תבנית ארכיון',
+        'TestPage/Navigate',
+        'תבנית הועבר',
+        false,
+        false,
+        'ארכיון',
+      );
+
+      expect(wikiApi.info).toHaveBeenCalledWith(['TestPage/ארכיון 53']);
+      expect(wikiApi.edit).toHaveBeenCalledWith(
+        'TestPage/ארכיון 53',
+        expect.stringContaining('Discussion 1'),
+        expect.stringContaining('Discussion 1'),
+        3,
+      );
+      expect(wikiApi.edit).not.toHaveBeenCalledWith(
+        'TestPage/ארכיון בקשות שלא טופלו 2',
+        expect.any(String),
+        expect.any(String),
+        expect.any(Number),
+      );
+    });
+
+    it('should fail closed when no archive matches the archive prefix', async () => {
+      const pageContent = `
+==Discussion 1==
+{{מצב|טופל}}
+Discussion content
+10:00, 1 בפברואר 2025 (IDT)
+`;
+
+      const navigatePageContent = `
+{{תיבת ארכיון|
+[[/ארכיון 53|53]]
+[[/ארכיון בקשות שלא טופלו 2|02]]
+}}
+`;
+
+      wikiApi.articleContent.mockResolvedValue({ content: navigatePageContent, revid: 2 });
+      model = ClosedDiscussionsArchiveBotModel(wikiApi);
+
+      await expect(model.archive(
+        'TestPage',
+        [pageContent],
+        'תבנית ארכיון',
+        'TestPage/Navigate',
+        'תבנית הועבר',
+        false,
+        false,
+        'ארכיון ישן',
+      )).rejects.toThrow('Failed to get archive title: לא נמצא דף ארכיון פעיל התואם לתחילית "ארכיון ישן"');
+
+      expect(wikiApi.create).not.toHaveBeenCalled();
+      expect(wikiApi.edit).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { archiveType: 'רבעון' as const, navigatePage: 'TestPage/Navigate' },
+      { archiveType: 'מחיקה' as const, navigatePage: null },
+      { archiveType: 'תבנית ארכיון' as const, navigatePage: null },
+    ])('should reject an archive prefix without an archive box: $archiveType', async ({ archiveType, navigatePage }) => {
+      const pageContent = `
+==Discussion 1==
+{{מצב|טופל}}
+Discussion content
+10:00, 1 בפברואר 2025 (IDT)
+`;
+      model = ClosedDiscussionsArchiveBotModel(wikiApi);
+
+      await expect(model.archive(
+        'TestPage',
+        [pageContent],
+        archiveType,
+        navigatePage,
+        'תבנית הועבר',
+        false,
+        false,
+        'ארכיון',
+      )).rejects.toThrow('archivePrefix requires an archive navigation page and a non-quarterly archive type');
+
+      expect(wikiApi.create).not.toHaveBeenCalled();
+      expect(wikiApi.edit).not.toHaveBeenCalled();
+    });
+
     it('should throw error when archive template not found', async () => {
       fakerTimers.setSystemTime(new Date('2025-07-01T00:00:00Z'));
 
@@ -1446,6 +1583,61 @@ Discussion content
         'TestPage/ארכיון 1',
         expect.any(String),
         expect.stringContaining('{{הועבר|ל=TargetPage}}'),
+        expect.any(Number),
+      );
+    });
+
+    it('should use the archive prefix for the regular archive in תבנית ארכיון עם יעד', async () => {
+      const paragraphWithTarget = `
+==Discussion 1==
+{{מצב|טופל|ארכוב=TargetPage}}
+Discussion content
+10:00, 1 בפברואר 2025 (IDT)
+`;
+
+      const navigatePageContent = `
+{{תיבת ארכיון|
+[[/ארכיון 53|53]]
+[[/ארכיון בקשות שלא טופלו 2|02]]
+}}
+`;
+
+      wikiApi.articleContent.mockImplementation(async (title) => getMockArticle({
+        'TestPage/Navigate': { content: navigatePageContent, revid: 2 },
+        'TestPage/ארכיון 53': { content: '{{ארכיון}}', revid: 3 },
+        TestPage: { content: paragraphWithTarget, revid: 1 },
+      }, title));
+      wikiApi.info.mockImplementation(async (titles) => titles.map((title) => getMockResponse({
+        'TestPage/ארכיון 53': {},
+      }, title, { missing: '' })));
+      model = ClosedDiscussionsArchiveBotModel(wikiApi);
+
+      await model.archive(
+        'TestPage',
+        [paragraphWithTarget],
+        'תבנית ארכיון עם יעד',
+        'TestPage/Navigate',
+        'תבנית הועבר',
+        false,
+        false,
+        'ארכיון',
+      );
+
+      expect(wikiApi.create).toHaveBeenCalledWith(
+        'TargetPage',
+        expect.stringContaining('Discussion 1'),
+        expect.stringContaining('==Discussion 1=='),
+      );
+      expect(wikiApi.edit).toHaveBeenCalledWith(
+        'TestPage/ארכיון 53',
+        expect.any(String),
+        expect.stringContaining('{{הועבר|ל=TargetPage}}'),
+        3,
+      );
+      expect(wikiApi.edit).not.toHaveBeenCalledWith(
+        'TestPage/ארכיון בקשות שלא טופלו 2',
+        expect.any(String),
+        expect.any(String),
         expect.any(Number),
       );
     });
@@ -1885,6 +2077,55 @@ Still here
       await model.archive('TestPage', ['==Discussion 1==\nNo status template here\n12:42, 1 בינואר 2025 (IDT)'], 'מחיקה', '');
 
       expect(wikiApi.edit).not.toHaveBeenCalled();
+    });
+
+    it('should use the archive prefix for the regular archive in מחיקה mode', async () => {
+      const paragraphWithTarget = `
+==Discussion 1==
+{{מצב|טופל|ארכוב=TargetPage}}
+Discussion content
+10:00, 1 בפברואר 2025 (IDT)
+`;
+      const navigatePageContent = `
+{{תיבת ארכיון|
+[[/ארכיון 53|53]]
+[[/ארכיון בקשות שלא טופלו 2|02]]
+}}
+`;
+
+      wikiApi.articleContent.mockImplementation(async (title) => getMockArticle({
+        'TestPage/Navigate': { content: navigatePageContent, revid: 2 },
+        TestPage: { content: paragraphWithTarget, revid: 1 },
+        'TestPage/ארכיון 53': { content: '{{ארכיון}}', revid: 3 },
+      }, title));
+      wikiApi.info.mockImplementation(async (titles) => titles.map((title) => getMockResponse({
+        'TestPage/ארכיון 53': {},
+      }, title, { missing: '' })));
+      model = ClosedDiscussionsArchiveBotModel(wikiApi);
+
+      await model.archive(
+        'TestPage',
+        [paragraphWithTarget],
+        'מחיקה',
+        'TestPage/Navigate',
+        'תבנית הועבר',
+        false,
+        false,
+        'ארכיון',
+      );
+
+      expect(wikiApi.edit).toHaveBeenCalledWith(
+        'TestPage/ארכיון 53',
+        expect.any(String),
+        expect.stringContaining('{{הועבר|ל=TargetPage}}'),
+        3,
+      );
+      expect(wikiApi.edit).not.toHaveBeenCalledWith(
+        'TestPage/ארכיון בקשות שלא טופלו 2',
+        expect.any(String),
+        expect.any(String),
+        expect.any(Number),
+      );
     });
 
     it('should archive to target and add transfer stub to regular archive in מחיקה mode by default', async () => {

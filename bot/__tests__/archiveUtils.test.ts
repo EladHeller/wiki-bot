@@ -181,6 +181,151 @@ describe('archiveUtils', () => {
       expect(wikiApi.info).toHaveBeenNthCalledWith(1, ['TestPage/ארכיון 1']);
       expect(wikiApi.info).toHaveBeenNthCalledWith(2, ['ExternalArchive']);
     });
+
+    it('should pick the last archive matching the prefix when two series share one box', async () => {
+      const archiveBoxContent = `
+[[ויקיפדיה:סדנה לגרפיקה/ארכיון 52|52]]
+[[ויקיפדיה:סדנה לגרפיקה/ארכיון 53|53]]
+[[ויקיפדיה:סדנה לגרפיקה/ארכיון בקשות שלא טופלו 1|01]]
+[[ויקיפדיה:סדנה לגרפיקה/ארכיון בקשות שלא טופלו 2|02]]
+`;
+
+      wikiApi.info.mockResolvedValueOnce([{}]);
+
+      const result = await getLastActiveArchiveLink(
+        wikiApi,
+        archiveBoxContent,
+        'ויקיפדיה:סדנה לגרפיקה',
+        'subpage-only',
+        'ארכיון',
+      );
+
+      expect(result).toBe('ויקיפדיה:סדנה לגרפיקה/ארכיון 53');
+      expect(wikiApi.info).toHaveBeenCalledTimes(1);
+      expect(wikiApi.info).toHaveBeenCalledWith(['ויקיפדיה:סדנה לגרפיקה/ארכיון 53']);
+    });
+
+    it('should pick the last archive of the longer prefix series', async () => {
+      const archiveBoxContent = `
+[[ויקיפדיה:סדנה לגרפיקה/ארכיון 53|53]]
+[[ויקיפדיה:סדנה לגרפיקה/ארכיון בקשות שלא טופלו 1|01]]
+[[ויקיפדיה:סדנה לגרפיקה/ארכיון בקשות שלא טופלו 2|02]]
+`;
+
+      wikiApi.info.mockResolvedValueOnce([{}]);
+
+      const result = await getLastActiveArchiveLink(
+        wikiApi,
+        archiveBoxContent,
+        'ויקיפדיה:סדנה לגרפיקה',
+        'subpage-only',
+        'ארכיון בקשות שלא טופלו',
+      );
+
+      expect(result).toBe('ויקיפדיה:סדנה לגרפיקה/ארכיון בקשות שלא טופלו 2');
+      expect(wikiApi.info).toHaveBeenCalledTimes(1);
+    });
+
+    it('should normalize underscores and extra spaces in the prefix and links', async () => {
+      const archiveBoxContent = '[[ויקיפדיה:סדנה_לגרפיקה/ארכיון_בקשות_שלא_טופלו_2|02]]';
+
+      wikiApi.info.mockResolvedValueOnce([{}]);
+
+      const result = await getLastActiveArchiveLink(
+        wikiApi,
+        archiveBoxContent,
+        'ויקיפדיה:סדנה לגרפיקה',
+        'subpage-only',
+        '  ארכיון_בקשות   שלא טופלו ',
+      );
+
+      expect(result).toBe('ויקיפדיה:סדנה_לגרפיקה/ארכיון_בקשות_שלא_טופלו_2');
+    });
+
+    it('should not match archive names with a suffix after the number', async () => {
+      const archiveBoxContent = `
+[[/ארכיון 52]]
+[[/ארכיון 53א]]
+[[/ארכיון בקשות שלא טופלו 2]]
+`;
+
+      wikiApi.info.mockResolvedValueOnce([{}]);
+
+      const result = await getLastActiveArchiveLink(
+        wikiApi,
+        archiveBoxContent,
+        'TestPage',
+        'subpage-only',
+        'ארכיון',
+      );
+
+      expect(result).toBe('TestPage/ארכיון 52');
+      expect(wikiApi.info).toHaveBeenCalledTimes(1);
+      expect(wikiApi.info).toHaveBeenCalledWith(['TestPage/ארכיון 52']);
+    });
+
+    it('should not match archives of another page with the same prefix', async () => {
+      const archiveBoxContent = `
+[[/ארכיון 53]]
+[[OtherPage/ארכיון 9]]
+[[TestPage2/ארכיון 10]]
+`;
+
+      wikiApi.info.mockResolvedValueOnce([{}]);
+
+      const result = await getLastActiveArchiveLink(
+        wikiApi,
+        archiveBoxContent,
+        'TestPage',
+        'subpage-only',
+        'ארכיון',
+      );
+
+      expect(result).toBe('TestPage/ארכיון 53');
+      expect(wikiApi.info).toHaveBeenCalledTimes(1);
+      expect(wikiApi.info).toHaveBeenCalledWith(['TestPage/ארכיון 53']);
+    });
+
+    it('should return null when no existing archive matches the prefix', async () => {
+      const archiveBoxContent = `
+[[/ארכיון 53]]
+[[/ארכיון בקשות שלא טופלו 2]]
+`;
+
+      const result = await getLastActiveArchiveLink(
+        wikiApi,
+        archiveBoxContent,
+        'TestPage',
+        'subpage-only',
+        'ארכיון ישן',
+      );
+
+      expect(result).toBeNull();
+      expect(wikiApi.info).not.toHaveBeenCalled();
+    });
+
+    it('should skip missing matching archives and use the last existing one', async () => {
+      const archiveBoxContent = `
+[[/ארכיון 52]]
+[[/ארכיון 53]]
+[[/ארכיון בקשות שלא טופלו 2]]
+`;
+
+      wikiApi.info.mockResolvedValueOnce([{ missing: '' }]);
+      wikiApi.info.mockResolvedValueOnce([{}]);
+
+      const result = await getLastActiveArchiveLink(
+        wikiApi,
+        archiveBoxContent,
+        'TestPage',
+        'subpage-only',
+        'ארכיון',
+      );
+
+      expect(result).toBe('TestPage/ארכיון 52');
+      expect(wikiApi.info).toHaveBeenNthCalledWith(1, ['TestPage/ארכיון 53']);
+      expect(wikiApi.info).toHaveBeenNthCalledWith(2, ['TestPage/ארכיון 52']);
+    });
   });
 
   describe('getArchiveTitle', () => {
@@ -228,6 +373,20 @@ Some content
       const result = await getArchiveTitle(wikiApi, pageContent, 'TestPage', 'any');
 
       expect(result).toStrictEqual({ error: 'לא נמצא דף ארכיון פעיל' });
+    });
+
+    it('should name the prefix when no archive matches it', async () => {
+      const pageContent = `
+{{תיבת ארכיון|
+[[/ארכיון 53]]
+[[/ארכיון בקשות שלא טופלו 2]]
+}}
+`;
+
+      const result = await getArchiveTitle(wikiApi, pageContent, 'TestPage', 'subpage-only', 'ארכיון ישן');
+
+      expect(result).toStrictEqual({ error: 'לא נמצא דף ארכיון פעיל התואם לתחילית "ארכיון ישן"' });
+      expect(wikiApi.info).not.toHaveBeenCalled();
     });
 
     it('should use subpage-only strategy when specified', async () => {

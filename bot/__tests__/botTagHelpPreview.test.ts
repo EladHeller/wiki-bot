@@ -17,6 +17,7 @@ const config = {
   targetedArchiveRegularArchiveMode: 'תבנית הועבר' as const,
   addNewState: true,
   updateInDiscussionState: true,
+  archivePrefix: null,
 };
 const readConfiguration = async () => [config];
 type Mention = Parameters<typeof previewTagHelp>[0];
