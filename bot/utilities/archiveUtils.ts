@@ -4,6 +4,7 @@ import { getInnerLinks } from '../wiki/wikiLinkParser';
 import parseTableText, { buildTable } from '../wiki/wikiTableParser';
 import { getAllParagraphs, parseParagraph } from '../wiki/paragraphParser';
 import { isInactiveForDays } from './signatureUtils';
+import { archiveWatchlist } from './archiveWatchlist';
 
 const SIMPLE_ARCHIVE_BOX_TEMPLATE = 'תיבת ארכיון';
 const AUTO_ARCHIVE_BOX_TEMPLATE = 'תיבת ארכיון אוטומטי';
@@ -145,6 +146,12 @@ async function loadTrackerRows(api: IWikiApi): Promise<{ rows: TrackerRow[]; rev
   if (!exists) {
     return { rows: [], revid: null };
   }
+  await archiveWatchlist.recoverPage(
+    api,
+    UNDATED_PARAGRAPH_TRACKER_PAGE,
+    UNDATED_PARAGRAPH_TRACKER_SUMMARY,
+    buildTrackerTable([]),
+  );
   const { content, revid } = await api.articleContent(UNDATED_PARAGRAPH_TRACKER_PAGE);
   return { rows: parseTrackerRows(content), revid };
 }
@@ -157,7 +164,12 @@ async function saveTrackerRows(
   const newTableText = buildTrackerTable(rows);
 
   if (currentRevid == null) {
-    await api.create(UNDATED_PARAGRAPH_TRACKER_PAGE, UNDATED_PARAGRAPH_TRACKER_SUMMARY, newTableText);
+    await archiveWatchlist.createPage(
+      api,
+      UNDATED_PARAGRAPH_TRACKER_PAGE,
+      UNDATED_PARAGRAPH_TRACKER_SUMMARY,
+      newTableText,
+    );
     return;
   }
 

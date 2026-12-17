@@ -12,6 +12,7 @@ import UserTalkArchiveBotModel, {
 import { IWikiApi } from '../wiki/WikiApi';
 import { Mocked } from '../../testConfig/mocks/types';
 import WikiApiMock from '../../testConfig/mocks/wikiApi.mock';
+import { archiveWatchlist } from '../utilities/archiveWatchlist';
 import { logger } from '../utilities/logger';
 import { convertContentToWikiPage } from '../utilities';
 
@@ -23,6 +24,10 @@ describe('userTalkArchiveBotModel', () => {
   let loggerLogErrorSpy: jest.SpiedFunction<typeof logger.logError>;
 
   beforeEach(() => {
+    jest.spyOn(archiveWatchlist, 'createPage').mockImplementation(async (api, title, summary, content) => {
+      await api.create(title, summary, content);
+    });
+    jest.spyOn(archiveWatchlist, 'recoverPage').mockResolvedValue(false);
     wikiApi = WikiApiMock();
     wikiApi.info.mockResolvedValue([{}]);
     wikiApi.articleContent.mockResolvedValue({ content: '', revid: 1 });

@@ -5,6 +5,7 @@ import ArchiveBotModel, { defaultConfig, IArchiveBotModel } from '../maintenance
 import { IWikiApi } from '../wiki/WikiApi';
 import { Mocked } from '../../testConfig/mocks/types';
 import WikiApiMock from '../../testConfig/mocks/wikiApi.mock';
+import { archiveWatchlist } from '../utilities/archiveWatchlist';
 
 describe('archiveBotModel', () => {
   let archiveBotModel: IArchiveBotModel;
@@ -12,6 +13,10 @@ describe('archiveBotModel', () => {
   const fakerTimers = jest.useFakeTimers();
 
   beforeEach(() => {
+    jest.spyOn(archiveWatchlist, 'createPage').mockImplementation(async (api, title, summary, content) => {
+      await api.create(title, summary, content);
+    });
+    jest.spyOn(archiveWatchlist, 'recoverPage').mockResolvedValue(false);
     wikiApi = WikiApiMock();
   });
 
