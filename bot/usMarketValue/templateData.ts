@@ -85,19 +85,3 @@ export function updateMarketValueData(content: string, updates: ReadonlyMap<stri
   const changed = Object.entries(next).some(([key, value]) => values[key] !== value);
   return { applied, content: changed ? writeData(content, markup, next) : content };
 }
-
-export function migrateMarketValueData(content: string): string {
-  const { markup, values } = readData(content);
-  const next = Object.fromEntries(Object.entries(values).filter(([key]) => !/\/close(?:-date)?$/.test(key)));
-  Object.keys(values).filter(isTickerKey).forEach((id) => {
-    if (values.timestamp) next[`${id}/date`] ??= values.timestamp;
-    const alias = alternateId(id);
-    if (!alias || Object.hasOwn(values, alias)) return;
-    ['', '/date'].forEach((suffix) => {
-      if (Object.hasOwn(next, `${id}${suffix}`)) next[`${alias}${suffix}`] ??= next[`${id}${suffix}`];
-    });
-  });
-  const changed = Object.keys(next).length !== Object.keys(values).length
-    || Object.keys(next).some((key) => !Object.hasOwn(values, key));
-  return changed ? writeData(content, markup, next) : content;
-}
