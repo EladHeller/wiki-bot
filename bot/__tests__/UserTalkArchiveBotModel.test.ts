@@ -4,6 +4,7 @@ import {
 import UserTalkArchiveBotModel, {
   addArchiveLinkToParameter,
   collectBatchForArchive,
+  filterParagraphsPresentInSnapshot,
   IUserTalkArchiveBotModel,
   removeParagraphsFromContent,
   splitExpressions,
@@ -2381,6 +2382,7 @@ ${activeDiscussion}`;
       wikiApi.articleContent.mockImplementation(async (title) => pages[title]);
       model = UserTalkArchiveBotModel(wikiApi);
 
+      wikiApi.articleContentAt.mockResolvedValue({ content: pageContent, revid: 1 });
       await model.run();
 
       const archiveEdit = wikiApi.edit.mock.calls.find(([title]) => title === archivePage);
@@ -2435,6 +2437,7 @@ ${activeDiscussion}`;
       });
       model = UserTalkArchiveBotModel(wikiApi);
 
+      wikiApi.articleContentAt.mockResolvedValue({ content: '{{מחיקת הודעות תפוצה}}\n==חדשופדיה 2025 שבוע 1==\nתוכן', revid: 1 });
       const run = model.run();
       await jest.runAllTimersAsync();
       await run;
@@ -2472,6 +2475,7 @@ ${activeDiscussion}`;
 
       model = UserTalkArchiveBotModel(wikiApi);
 
+      wikiApi.articleContentAt.mockResolvedValue({ content: pageContent, revid: 1 });
       await model.run();
 
       expect(wikiApi.getArticlesWithTemplate).toHaveBeenCalledWith('בוט ארכוב אוטומטי', undefined, 'תבנית', '*');
@@ -2605,6 +2609,7 @@ ${activeDiscussion}`;
       wikiApi.articleContent.mockResolvedValueOnce({ content: pageContent, revid: 12 });
       model = UserTalkArchiveBotModel(wikiApi);
 
+      wikiApi.articleContentAt.mockResolvedValue({ content: pageContent, revid: 1 });
       await model.run();
 
       expect(wikiApi.edit).toHaveBeenCalledWith(
@@ -2635,6 +2640,7 @@ ${activeDiscussion}`;
       wikiApi.articleContent.mockResolvedValueOnce({ content: pageContent, revid: 99 });
       model = UserTalkArchiveBotModel(wikiApi);
 
+      wikiApi.articleContentAt.mockResolvedValue({ content: pageContent, revid: 1 });
       await model.run();
 
       expect(wikiApi.edit).toHaveBeenCalledWith(
@@ -2704,6 +2710,7 @@ ${activeDiscussion}`;
 
       model = UserTalkArchiveBotModel(wikiApi);
 
+      wikiApi.articleContentAt.mockResolvedValue({ content: pageContent, revid: 1 });
       await model.run();
 
       expect(wikiApi.edit).toHaveBeenCalledWith(
@@ -2777,6 +2784,7 @@ Content`;
 
       model = UserTalkArchiveBotModel(wikiApi);
 
+      wikiApi.articleContentAt.mockResolvedValue({ content: pageContent, revid: 1 });
       await model.run();
 
       expect(wikiApi.edit).toHaveBeenCalledWith(
@@ -2847,6 +2855,7 @@ Content`;
 
       model = UserTalkArchiveBotModel(wikiApi);
 
+      wikiApi.articleContentAt.mockResolvedValue({ content: pageContent, revid: 1 });
       await model.run();
 
       expect(wikiApi.edit).toHaveBeenCalledWith(
@@ -2936,6 +2945,7 @@ This should stay
 
       model = UserTalkArchiveBotModel(wikiApi);
 
+      wikiApi.articleContentAt.mockResolvedValue({ content: pageContent, revid: 1 });
       await model.run();
 
       expect(wikiApi.edit).toHaveBeenCalledWith(
@@ -2979,6 +2989,7 @@ This should be deleted
 
       model = UserTalkArchiveBotModel(wikiApi);
 
+      wikiApi.articleContentAt.mockResolvedValue({ content: pageContent, revid: 1 });
       await model.run();
 
       expect(wikiApi.edit).toHaveBeenCalledWith(
@@ -3038,6 +3049,197 @@ No signature here`;
         expect.stringContaining('Discussion 1'),
         expect.any(Number),
       );
+    });
+  });
+
+  describe('moved discussion grace', () => {
+    const talkPage = 'שיחת משתמש:דוגמה';
+    const archivePage = `${talkPage}/ארכיון 1`;
+    const header = `{{בוט ארכוב אוטומטי|מיקום דף ארכיון אחרון=${archivePage}}}`;
+    const oldDiscussion = '==דיון ישן==\nתוכן ישן\n12:00, 1 בינואר 2026 (IDT)';
+    const recentDiscussion = '==דיון חדש==\nתוכן חדש\n12:00, 20 בינואר 2026 (IDT)';
+
+    async function runPage(
+      pageContent: string,
+      snapshot: { content: string; revid: number } | null | Error,
+      trackerContent = '',
+    ) {
+      fakerTimers.setSystemTime(new Date('2026-02-01T00:00:00Z'));
+
+      async function* mockGenerator() {
+        yield [convertContentToWikiPage(pageContent, 123, talkPage)];
+      }
+
+      wikiApi.getArticlesWithTemplate.mockReturnValue(mockGenerator());
+      const pages: Record<string, { content: string; revid: number }> = {
+        [talkPage]: { content: pageContent, revid: 1 },
+        [archivePage]: { content: '{{ארכיון}}', revid: 2 },
+        'ויקיפדיה:בוט/ארכוב פסקאות ללא תאריך': { content: trackerContent, revid: 3 },
+      };
+      wikiApi.articleContent.mockImplementation(async (title) => pages[title]);
+      if (snapshot instanceof Error) {
+        wikiApi.articleContentAt.mockRejectedValue(snapshot);
+      } else {
+        wikiApi.articleContentAt.mockResolvedValue(snapshot);
+      }
+      model = UserTalkArchiveBotModel(wikiApi);
+      await model.run();
+    }
+
+    it('keeps a moved discussion that was not on the page a week ago', async () => {
+      const pageContent = `${header}\n${oldDiscussion}\n${recentDiscussion}`;
+
+      await runPage(pageContent, { content: `${header}\n${recentDiscussion}`, revid: 1 });
+
+      expect(wikiApi.articleContentAt).toHaveBeenCalledWith(talkPage, new Date('2026-01-25T00:00:00Z'));
+      expect(wikiApi.edit).not.toHaveBeenCalled();
+      expect(wikiApi.create).not.toHaveBeenCalled();
+    });
+
+    it('archives a discussion that was already on the page a week ago', async () => {
+      const pageContent = `${header}\n${oldDiscussion}\n${recentDiscussion}`;
+
+      await runPage(pageContent, { content: pageContent, revid: 1 });
+
+      expect(wikiApi.edit).toHaveBeenCalledWith(
+        archivePage,
+        expect.any(String),
+        expect.stringContaining(oldDiscussion),
+        2,
+      );
+      expect(wikiApi.edit).toHaveBeenCalledWith(
+        talkPage,
+        expect.any(String),
+        `${header}\n${recentDiscussion}`,
+        1,
+        undefined,
+        true,
+      );
+    });
+
+    it('does not fetch a snapshot when there are no dated candidates', async () => {
+      const pageContent = `${header}\n${recentDiscussion}`;
+
+      await runPage(pageContent, null);
+
+      expect(wikiApi.articleContentAt).not.toHaveBeenCalled();
+      expect(wikiApi.edit).not.toHaveBeenCalled();
+    });
+
+    it('archives nothing dated when there is no snapshot revision', async () => {
+      const pageContent = `${header}\n${oldDiscussion}`;
+
+      await runPage(pageContent, null);
+
+      expect(wikiApi.edit).not.toHaveBeenCalled();
+      expect(wikiApi.create).not.toHaveBeenCalled();
+    });
+
+    it('keeps dated discussions but still archives tracked undated ones when the snapshot fetch fails', async () => {
+      const undatedDiscussion = '==דיון ללא תאריך==\nתוכן ללא חתימה';
+      const pageContent = `${header}\n${oldDiscussion}\n${undatedDiscussion}`;
+      const trackerContent = `{| class="wikitable sortable"
+! דף !! כותרת פסקה !! תאריך הוספה
+|-
+| ${talkPage} || דיון ללא תאריך || 2026-01-01
+|}`;
+
+      await runPage(pageContent, new Error('API Error'), trackerContent);
+
+      expect(loggerLogWarningSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`Failed to load archive snapshot for ${talkPage}: Error: API Error`),
+      );
+
+      const archiveEdit = wikiApi.edit.mock.calls.find(([title]) => title === archivePage);
+
+      expect(archiveEdit?.[2]).toContain(undatedDiscussion);
+      expect(archiveEdit?.[2]).not.toContain(oldDiscussion);
+    });
+
+    it('gates delete-only paragraphs by the snapshot as well', async () => {
+      const notification = '==Notification==\n[[משתמש:MediaWiki message delivery]] delivered a message.\n12:00, 1 בינואר 2026 (IDT)';
+      const pageContent = `${header}\n${notification}`;
+
+      await runPage(pageContent, { content: header, revid: 1 });
+
+      expect(wikiApi.edit).not.toHaveBeenCalled();
+    });
+
+    it('deletes a delete-only paragraph that was already on the page a week ago', async () => {
+      const notification = '==Notification==\n[[משתמש:MediaWiki message delivery]] delivered a message.\n12:00, 1 בינואר 2026 (IDT)';
+      const pageContent = `${header}\n${notification}`;
+
+      await runPage(pageContent, { content: pageContent, revid: 1 });
+
+      expect(wikiApi.edit).toHaveBeenCalledWith(
+        talkPage,
+        expect.any(String),
+        expect.not.stringContaining('MediaWiki message delivery'),
+        1,
+        undefined,
+        true,
+      );
+    });
+
+    it('archives only as many duplicate headings as the snapshot contains', async () => {
+      const first = '==שאלה==\nראשונה\n12:00, 1 בינואר 2026 (IDT)';
+      const second = '==שאלה==\nשנייה\n12:00, 1 בינואר 2026 (IDT)';
+      const pageContent = `${header}\n${first}\n${second}`;
+
+      await runPage(pageContent, { content: `${header}\n${first}`, revid: 1 });
+
+      const archiveEdit = wikiApi.edit.mock.calls.find(([title]) => title === archivePage);
+
+      expect(archiveEdit?.[2]).toContain('ראשונה');
+      expect(archiveEdit?.[2]).not.toContain('שנייה');
+    });
+
+    describe('filterParagraphsPresentInSnapshot', () => {
+      it('matches duplicate headings as a multiset', () => {
+        const candidate = '==שאלה==\nתוכן\n12:00, 1 בינואר 2026 (IDT)';
+
+        expect(filterParagraphsPresentInSnapshot(
+          [candidate, candidate.replace('תוכן', 'תוכן אחר')],
+          candidate,
+          talkPage,
+        )).toStrictEqual([true, false]);
+      });
+
+      it('normalizes heading whitespace and allows equals signs in headings', () => {
+        const candidate = '==שאלה = תשובה==\nתוכן\n12:00, 1 בינואר 2026 (IDT)';
+        const snapshot = '==  שאלה   =  תשובה  ==\nתוכן אחר\n12:00, 1 בינואר 2026 (IDT)';
+
+        expect(filterParagraphsPresentInSnapshot([candidate], snapshot, talkPage))
+          .toStrictEqual([true]);
+      });
+
+      it('distinguishes discussions with the same heading by first signature date', () => {
+        const candidate = '==שאלה==\nתוכן\n12:00, 2 בינואר 2026 (IDT)';
+        const snapshot = '==שאלה==\nתוכן\n12:00, 1 בינואר 2026 (IDT)';
+
+        expect(filterParagraphsPresentInSnapshot([candidate], snapshot, talkPage))
+          .toStrictEqual([false]);
+      });
+
+      it('matches year-week newsletter headings without a signature', () => {
+        const candidate = '==חדשופדיה 2025 שבוע 1==\nתוכן';
+
+        expect(filterParagraphsPresentInSnapshot([candidate], candidate, talkPage))
+          .toStrictEqual([true]);
+        expect(filterParagraphsPresentInSnapshot(
+          [candidate],
+          '==חדשופדיה 2025 שבוע 2==\nתוכן',
+          talkPage,
+        )).toStrictEqual([false]);
+      });
+
+      it('rejects paragraphs without a usable heading', () => {
+        expect(filterParagraphsPresentInSnapshot(
+          ['תוכן בלי כותרת\n12:00, 1 בינואר 2026 (IDT)'],
+          '== ==\n12:00, 1 בינואר 2026 (IDT)',
+          talkPage,
+        )).toStrictEqual([false]);
+      });
     });
   });
 });

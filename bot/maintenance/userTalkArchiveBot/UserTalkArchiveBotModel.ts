@@ -3,7 +3,9 @@ import { findTemplate, getTemplateArrayData, getTemplateData } from '../../wiki/
 import { getAllParagraphs } from '../../wiki/paragraphParser';
 import { getInnerLink, getInnerLinks } from '../../wiki/wikiLinkParser';
 import { nextWikiText } from '../../wiki/WikiParser';
-import { extractLastSignatureDate, isInactiveForDays } from '../../utilities/signatureUtils';
+import {
+  extractFirstSignatureDate, extractLastSignatureDate, isInactiveForDays,
+} from '../../utilities/signatureUtils';
 import {
   getArchiveTitle,
   getParagraphRemovalText,
@@ -26,6 +28,7 @@ const DIRECT_ARCHIVE_PARAMETER = 'מיקום דף ארכיון אחרון';
 const WATCHLIST_SOURCE_PARAMETER = 'דף מקור למעקב';
 const BOT_NOTIFICATION_HEADER = '== הודעה מבוט הארכוב ==';
 const DEFAULT_INACTIVITY_DAYS = 30;
+const MOVED_DISCUSSION_GRACE_DAYS = 7;
 const DEFAULT_ARCHIVE_HEADER = '{{ארכיון}}';
 const DEFAULT_ARCHIVE_SIZE = 150000;
 const CREATE_ARCHIVE_SUMMARY = '[[ויקיפדיה:בוט/בוט ארכוב אוטומטי|בוט ארכוב אוטומטי]]: יצירת דף ארכיון חדש';
@@ -127,6 +130,41 @@ export function splitExpressions(expression?: string): string[] {
   return expression
     ? expression.split(';').map((ex) => ex.trim()).filter((ex) => ex.length > 0)
     : [];
+}
+
+function paragraphIdentity(paragraph: string): string | null {
+  const heading = paragraph.match(/^[ \t]*==(?!=)[ \t]*(.+?)[ \t]*==(?!=)[ \t]*$/m)?.[1]
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!heading) {
+    return null;
+  }
+  const firstSignatureDate = extractFirstSignatureDate(paragraph);
+  const dateKey = firstSignatureDate
+    ? `${firstSignatureDate.getFullYear()}-${firstSignatureDate.getMonth() + 1}-${firstSignatureDate.getDate()}`
+    : '';
+  return `${heading}\u0000${dateKey}`;
+}
+
+export function filterParagraphsPresentInSnapshot(
+  paragraphs: string[],
+  snapshotContent: string,
+  talkPage: string,
+): boolean[] {
+  const snapshotCounts = getAllParagraphs(snapshotContent, talkPage)
+    .map(paragraphIdentity)
+    .filter((identity): identity is string => identity != null)
+    .reduce((counts, identity) => counts.set(identity, (counts.get(identity) ?? 0) + 1), new Map<string, number>());
+
+  return paragraphs.map((paragraph) => {
+    const identity = paragraphIdentity(paragraph);
+    const count = identity ? snapshotCounts.get(identity) ?? 0 : 0;
+    if (!identity || count === 0) {
+      return false;
+    }
+    snapshotCounts.set(identity, count - 1);
+    return true;
+  });
 }
 
 function matchesWildcardExpression(text: string, expression?: string): boolean {
@@ -769,6 +807,29 @@ export default function UserTalkArchiveBotModel(
       config.archiveExpressions,
       config.deleteExpressions,
     );
+    const datedCandidates = [...archivableByDate, ...paragraphsToDeleteOnly];
+    let datedCandidateFlags = datedCandidates.map(() => false);
+    if (datedCandidates.length > 0) {
+      try {
+        const snapshotDate = new Date(Date.now() - MOVED_DISCUSSION_GRACE_DAYS * 24 * 60 * 60 * 1000);
+        const snapshot = await wikiApi.articleContentAt(config.talkPage, snapshotDate);
+        if (snapshot) {
+          datedCandidateFlags = filterParagraphsPresentInSnapshot(
+            datedCandidates,
+            snapshot.content,
+            config.talkPage,
+          );
+        }
+      } catch (error) {
+        logger.logWarning(
+          `Failed to load archive snapshot for ${config.talkPage}: ${stringify(error)}`,
+        );
+      }
+    }
+    const gatedArchivableByDate = archivableByDate.filter((_, index) => datedCandidateFlags[index]);
+    const gatedParagraphsToDeleteOnly = paragraphsToDeleteOnly
+      .filter((_, index) => datedCandidateFlags[archivableByDate.length + index]);
+
     const undatedParagraphsToArchive = await getUndatedParagraphsToArchive(
       wikiApi,
       config.talkPage,
@@ -776,13 +837,13 @@ export default function UserTalkArchiveBotModel(
       { type: 'inactivityDays', inactivityDays: config.inactivityDays },
     );
     const archivableParagraphsSet = new Set([
-      ...archivableByDate,
+      ...gatedArchivableByDate,
       ...undatedParagraphsToArchive.map((item) => item.paragraph),
     ]);
     const archivableParagraphs = allParagraphs.filter((paragraph) => archivableParagraphsSet.has(paragraph));
 
-    if (paragraphsToDeleteOnly.length > 0) {
-      const updatedContent = removeParagraphsFromContent(latestContent, paragraphsToDeleteOnly);
+    if (gatedParagraphsToDeleteOnly.length > 0) {
+      const updatedContent = removeParagraphsFromContent(latestContent, gatedParagraphsToDeleteOnly);
       await wikiApi.edit(
         config.talkPage,
         SPECIAL_DELETE_SUMMARIES[config.talkPage] ?? DEFAULT_DELETE_SUMMARY,
