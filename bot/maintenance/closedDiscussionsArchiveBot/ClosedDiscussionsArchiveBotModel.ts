@@ -18,6 +18,7 @@ import {
   isInactiveForDays,
 } from '../../utilities/signatureUtils';
 import { logger } from '../../utilities/logger';
+import { archiveWatchlist } from '../../utilities/archiveWatchlist';
 
 export type ArchiveType = 'רבעון' | 'תבנית ארכיון' | 'תבנית ארכיון עם יעד' | 'מחיקה';
 export type TargetedArchiveRegularArchiveMode = 'תבנית הועבר' | 'ארכוב כפול';
@@ -360,6 +361,10 @@ export default function ClosedDiscussionsArchiveBotModel(
   ): Promise<void> {
     let operation = 'read archive';
     try {
+      const newContent = archiveHeaderPerPage(pageTitle) + paragraph;
+      if (await archiveWatchlist.recoverPage(wikiApi, archiveTitle, summary, newContent)) {
+        return;
+      }
       const existingArchive = await getContentOrNull(wikiApi, archiveTitle);
       if (existingArchive) {
         operation = 'edit archive';
@@ -371,7 +376,7 @@ export default function ClosedDiscussionsArchiveBotModel(
         );
       } else {
         operation = 'create archive';
-        await wikiApi.create(archiveTitle, summary, archiveHeaderPerPage(pageTitle) + paragraph);
+        await archiveWatchlist.createPage(wikiApi, archiveTitle, summary, newContent);
       }
     } catch (error) {
       throw new Error(

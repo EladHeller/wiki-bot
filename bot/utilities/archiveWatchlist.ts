@@ -1,8 +1,10 @@
-import { PageInfo } from '../../types';
-import { contentFromPage } from '../../utilities';
-import { logger } from '../../utilities/logger';
-import { IWikiApi } from '../../wiki/WikiApi';
-import { getInnerLink } from '../../wiki/wikiLinkParser';
+import { PageInfo } from '../types';
+import { contentFromPage } from '../utilities';
+import { logger } from './logger';
+import { IWikiApi } from '../wiki/WikiApi';
+import { getInnerLink } from '../wiki/wikiLinkParser';
+
+export const DEFAULT_WATCHLIST_SOURCE = 'ויקיפדיה:בוט/בוט ארכוב אוטומטי/דף מעקב';
 
 const BOT_LINK = '[[ויקיפדיה:בוט/בוט ארכוב אוטומטי|בוט ארכוב אוטומטי]]';
 const COPY_WATCHLIST_REASON = `${BOT_LINK}: העתקת מעקב לארכיון חדש`;
@@ -24,6 +26,10 @@ async function moveAndConfirm(
   reason: string,
   pageId: number,
 ): Promise<void> {
+  const [current] = await api.info([from]);
+  if (current?.pageid !== pageId || current.redirect != null) {
+    throw new Error(`Source changed before move from ${from} to ${to}`);
+  }
   try {
     await api.movePage(from, to, reason, MOVE_OPTIONS);
   } catch (error) {
@@ -31,6 +37,10 @@ async function moveAndConfirm(
     if (destination?.pageid !== pageId) {
       throw error;
     }
+  }
+  const [destination] = await api.info([to]);
+  if (destination?.pageid !== pageId || destination.redirect != null) {
+    throw new Error(`Could not confirm move from ${from} to ${to}`);
   }
 }
 
@@ -53,17 +63,18 @@ async function getBotRedirectRevision(api: IWikiApi, from: string, to: string): 
 
 export default async function prepareWatchedArchive(
   api: IWikiApi,
-  talkPage: string,
+  talkPage: string | null,
   source: PageInfo | undefined,
   archive: PageInfo | undefined,
   summary: string,
   archiveHeader: string,
 ): Promise<boolean> {
-  const owner = getTalkPageOwner(talkPage);
+  const owner = talkPage && getTalkPageOwner(talkPage);
   const sourceTitle = source?.title;
   const archiveTitle = archive?.title;
-  if (!owner || !sourceTitle || !archiveTitle || sourceTitle === talkPage || sourceTitle === archiveTitle
-    || getUserSubpageOwner(sourceTitle) !== owner || !archiveTitle.startsWith(`שיחת משתמש:${owner}/`)) {
+  if (!sourceTitle || !archiveTitle || sourceTitle === talkPage || sourceTitle === archiveTitle
+    || (sourceTitle !== DEFAULT_WATCHLIST_SOURCE && (!owner
+      || getUserSubpageOwner(sourceTitle) !== owner || !archiveTitle.startsWith(`שיחת משתמש:${owner}/`)))) {
     logger.logWarning(`Invalid archive watchlist source for ${talkPage}`);
     return false;
   }
@@ -86,6 +97,69 @@ export default async function prepareWatchedArchive(
   }
 
   const redirectRevision = await getBotRedirectRevision(api, archiveTitle, sourceTitle);
-  await api.edit(archiveTitle, summary, archiveHeader, redirectRevision);
+  const result = await api.edit(archiveTitle, summary, archiveHeader, redirectRevision);
+  if (result.edit?.result !== 'Success') {
+    throw new Error(`Failed to initialize watched page ${archiveTitle}`);
+  }
   return true;
 }
+
+type WatchlistSource = { title: string; talkPage: string };
+
+async function preparePage(
+  api: IWikiApi,
+  title: string,
+  summary: string,
+  content: string,
+  sourceConfig?: WatchlistSource,
+  recoverOnly = false,
+): Promise<boolean> {
+  const [archive] = await api.info([title]);
+  if (!archive?.title) {
+    throw new Error(`Missing page metadata for ${title}`);
+  }
+  if (recoverOnly && archive.missing != null) {
+    return false;
+  }
+  const [source] = await api.info([sourceConfig?.title ?? DEFAULT_WATCHLIST_SOURCE]);
+  if (archive.title === source?.title) {
+    throw new Error(`Cannot archive into watchlist source ${title}`);
+  }
+  const prepared = await prepareWatchedArchive(api, sourceConfig?.talkPage ?? null, source, archive, summary, content);
+  if (!prepared) {
+    if (!recoverOnly || archive.redirect != null) {
+      throw new Error(`Could not create watched page ${title}`);
+    }
+    if (source?.title && source.redirect != null) {
+      const { content: redirectContent } = contentFromPage(await api.getPage(source.title));
+      const pendingTarget = getInnerLink(redirectContent ?? '')?.link.replaceAll('_', ' ');
+      if (!pendingTarget || pendingTarget === archive.title) {
+        throw new Error(`Could not recover watched page ${title}`);
+      }
+    }
+  }
+  return prepared;
+}
+
+const archiveWatchlist = {
+  async createPage(
+    api: IWikiApi,
+    title: string,
+    summary: string,
+    content: string,
+    sourceConfig?: WatchlistSource,
+  ): Promise<void> {
+    await preparePage(api, title, summary, content, sourceConfig);
+  },
+  recoverPage(
+    api: IWikiApi,
+    title: string,
+    summary: string,
+    content: string,
+    sourceConfig?: WatchlistSource,
+  ): Promise<boolean> {
+    return preparePage(api, title, summary, content, sourceConfig, true);
+  },
+};
+
+export { archiveWatchlist };

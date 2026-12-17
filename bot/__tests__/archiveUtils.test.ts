@@ -1,5 +1,5 @@
 import {
-  beforeEach, describe, expect, it,
+  beforeEach, describe, expect, it, jest,
 } from '@jest/globals';
 import {
   getArchiveTitle,
@@ -10,11 +10,16 @@ import {
 import { IWikiApi } from '../wiki/WikiApi';
 import { Mocked } from '../../testConfig/mocks/types';
 import WikiApiMock from '../../testConfig/mocks/wikiApi.mock';
+import { archiveWatchlist } from '../utilities/archiveWatchlist';
 
 describe('archiveUtils', () => {
   let wikiApi: Mocked<IWikiApi>;
 
   beforeEach(() => {
+    jest.spyOn(archiveWatchlist, 'createPage').mockImplementation(async (api, title, summary, content) => {
+      await api.create(title, summary, content);
+    });
+    jest.spyOn(archiveWatchlist, 'recoverPage').mockResolvedValue(false);
     wikiApi = WikiApiMock();
   });
 

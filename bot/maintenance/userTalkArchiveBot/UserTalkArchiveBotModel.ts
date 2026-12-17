@@ -17,7 +17,7 @@ import {
 import { asyncGeneratorMapWithSequence, contentFromPage } from '../../utilities';
 import { WikiPage } from '../../types';
 import { logger, stringify } from '../../utilities/logger';
-import prepareWatchedArchive from './archiveWatchlist';
+import { archiveWatchlist } from '../../utilities/archiveWatchlist';
 
 const ARCHIVE_BOX_TEMPLATE = 'תיבת ארכיון';
 const AUTO_ARCHIVE_BOX_TEMPLATE = 'תיבת ארכיון אוטומטי';
@@ -461,12 +461,18 @@ export default function UserTalkArchiveBotModel(
     return { archive: paragraphsToArchive, deleteOnly, undated };
   }
 
+  function watchlistSource(config: UserTalkArchiveConfig) {
+    return config.watchlistSourcePage
+      ? { title: config.watchlistSourcePage, talkPage: config.talkPage }
+      : undefined;
+  }
+
   async function archiveParagraphs(
-    talkPage: string,
+    config: UserTalkArchiveConfig,
     paragraphs: string[],
     archiveTitle: string,
-    archiveHeader: string,
   ): Promise<void> {
+    const { talkPage, archiveHeader } = config;
     const archiveSummary = '[[ויקיפדיה:בוט/בוט ארכוב אוטומטי|בוט ארכוב אוטומטי]]: ארכוב אוטומטי של דיונים ישנים';
     const paragraphsContent = paragraphs.join('\n\n');
 
@@ -477,7 +483,7 @@ export default function UserTalkArchiveBotModel(
       await wikiApi.edit(archiveTitle, archiveSummary, newContent, existingArchiveContent.revid);
     } else {
       const newContent = `${archiveHeader}\n\n${paragraphsContent}`;
-      await wikiApi.create(archiveTitle, archiveSummary, newContent);
+      await archiveWatchlist.createPage(wikiApi, archiveTitle, archiveSummary, newContent, watchlistSource(config));
     }
 
     const { content: sourceContent, revid: sourceRevid } = await getContent(wikiApi, talkPage);
@@ -575,19 +581,14 @@ export default function UserTalkArchiveBotModel(
 
   async function getArchivePageInfo(config: UserTalkArchiveConfig, archiveTitle: string) {
     const info = await getPageInfo(wikiApi, archiveTitle);
-    if (config.watchlistSourcePage) {
-      const [source] = await wikiApi.info([config.watchlistSourcePage]);
-      const prepared = await prepareWatchedArchive(
-        wikiApi,
-        config.talkPage,
-        source,
-        info.page,
-        CREATE_ARCHIVE_SUMMARY,
-        config.archiveHeader,
-      );
-      if (prepared) {
-        return { exists: true, size: Buffer.byteLength(config.archiveHeader, 'utf8') };
-      }
+    if (info.exists && await archiveWatchlist.recoverPage(
+      wikiApi,
+      archiveTitle,
+      CREATE_ARCHIVE_SUMMARY,
+      config.archiveHeader,
+      watchlistSource(config),
+    )) {
+      return { exists: true, size: Buffer.byteLength(config.archiveHeader, 'utf8') };
     }
     return info;
   }
@@ -604,7 +605,13 @@ export default function UserTalkArchiveBotModel(
 
     const { exists } = await getArchivePageInfo(config, newArchiveTitle);
     if (!exists) {
-      await wikiApi.create(newArchiveTitle, CREATE_ARCHIVE_SUMMARY, config.archiveHeader);
+      await archiveWatchlist.createPage(
+        wikiApi,
+        newArchiveTitle,
+        CREATE_ARCHIVE_SUMMARY,
+        config.archiveHeader,
+        watchlistSource(config),
+      );
     }
     await onArchiveAdvanced(currentArchiveTitle, newArchiveTitle);
 
@@ -641,7 +648,7 @@ export default function UserTalkArchiveBotModel(
     paragraphs: string[],
     strategy: ArchiveStrategy,
   ): Promise<string[]> {
-    const { talkPage, archiveHeader, maxArchiveSize } = config;
+    const { archiveHeader, maxArchiveSize } = config;
     const headerSize = Buffer.byteLength(archiveHeader, 'utf8');
     let currentArchiveTitle = strategy.archiveTitle;
     let remainingParagraphs = paragraphs;
@@ -669,7 +676,7 @@ export default function UserTalkArchiveBotModel(
           maxArchiveSize,
         );
 
-        await archiveParagraphs(talkPage, batch, currentArchiveTitle, archiveHeader);
+        await archiveParagraphs(config, batch, currentArchiveTitle);
         archivedParagraphs.push(...batch);
         remainingParagraphs = remaining;
 
@@ -704,9 +711,6 @@ export default function UserTalkArchiveBotModel(
         const firstArchiveName = 'ארכיון 1';
         const archiveTitle = `${talkPage}/${firstArchiveName}`;
 
-        if (config.watchlistSourcePage) {
-          await getArchivePageInfo(config, archiveTitle);
-        }
         await updateArchiveBoxWithNewPage(wikiApi, talkPage, archiveBoxPage, archiveTitle);
         return performArchive(config, paragraphs, {
           archiveTitle,

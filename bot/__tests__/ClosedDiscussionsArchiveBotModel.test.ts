@@ -5,6 +5,7 @@ import ClosedDiscussionsArchiveBotModel, { IClosedDiscussionsArchiveBotModel } f
 import { IWikiApi } from '../wiki/WikiApi';
 import { Mocked } from '../../testConfig/mocks/types';
 import WikiApiMock from '../../testConfig/mocks/wikiApi.mock';
+import { archiveWatchlist } from '../utilities/archiveWatchlist';
 import { logger } from '../utilities/logger';
 
 const getMockResponse = <T>(
@@ -31,6 +32,10 @@ describe('closedDiscussionsArchiveBotModel', () => {
   let loggerLogWarningSpy: jest.SpiedFunction<typeof logger.logWarning>;
 
   beforeEach(() => {
+    jest.spyOn(archiveWatchlist, 'createPage').mockImplementation(async (api, title, summary, content) => {
+      await api.create(title, summary, content);
+    });
+    jest.spyOn(archiveWatchlist, 'recoverPage').mockResolvedValue(false);
     wikiApi = WikiApiMock();
     wikiApi.info.mockResolvedValue([{ missing: '' }]);
     loggerLogWarningSpy = jest.spyOn(logger, 'logWarning').mockImplementation(() => { });

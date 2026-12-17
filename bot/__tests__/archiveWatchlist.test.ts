@@ -1,7 +1,9 @@
 import {
   afterEach, describe, expect, it, jest,
 } from '@jest/globals';
-import prepareWatchedArchive from '../maintenance/userTalkArchiveBot/archiveWatchlist';
+import prepareWatchedArchive, { archiveWatchlist, DEFAULT_WATCHLIST_SOURCE } from '../utilities/archiveWatchlist';
+import ClosedDiscussionsArchiveBotModel from '../maintenance/closedDiscussionsArchiveBot/ClosedDiscussionsArchiveBotModel';
+import { getUndatedParagraphsToArchive } from '../utilities/archiveUtils';
 import UserTalkArchiveBotModel from '../maintenance/userTalkArchiveBot/UserTalkArchiveBotModel';
 import { LogEvent, PageInfo } from '../types';
 import { convertContentToWikiPage } from '../utilities';
@@ -42,6 +44,7 @@ function fakeWiki() {
   }
 
   addPage(sourceTitle, 'Watch the archives from here');
+  addPage(DEFAULT_WATCHLIST_SOURCE, 'Shared watchlist source');
   api.getAuthenticatedUsername.mockResolvedValue(bot);
   api.getLatestPageMove.mockImplementation(async (title) => moves.get(title));
   api.info.mockImplementation(async (titles) => titles.map((title): PageInfo => {
@@ -258,5 +261,240 @@ describe('user talk archive watchlist integration', () => {
     });
     expect(model.getConfigFromPageContent(talk, '{{תיבת ארכיון אוטומטי|דף מקור למעקב= }}'))
       .not.toHaveProperty('watchlistSourcePage');
+  });
+});
+
+describe('shared watched page creation', () => {
+  const closedPage = 'ויקיפדיה:דוגמה';
+  const discussion = '==דיון==\n{{מצב|טופל}}\n10:00, 1 בפברואר 2025 (IST)';
+  const quarter = `${closedPage}/ארכיון ינואר-מרץ 2025`;
+  const tracker = 'ויקיפדיה:בוט/ארכוב פסקאות ללא תאריך';
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function expectMoveCycle(api: ReturnType<typeof WikiApiMock>, title: string) {
+    expect(api.movePage.mock.calls).toStrictEqual([
+      [DEFAULT_WATCHLIST_SOURCE, title, forwardReason, options],
+      [title, DEFAULT_WATCHLIST_SOURCE, restoreReason, options],
+    ]);
+    expect(api.create).not.toHaveBeenCalled();
+  }
+
+  it('creates the first user archive from the shared source if no parameter is configured', async () => {
+    const { api, pages, addPage } = fakeWiki();
+    const original = pages.get(DEFAULT_WATCHLIST_SOURCE);
+    const template = '{{תיבת ארכיון אוטומטי}}';
+    addPage(talk, `${template}\n\n${paragraph}`);
+    const model = UserTalkArchiveBotModel(api);
+
+    await model.archive(required(model.getConfigFromPageContent(talk, template)), [paragraph]);
+
+    expectMoveCycle(api, archiveTitle);
+
+    expect(pages.get(DEFAULT_WATCHLIST_SOURCE)).toBe(original);
+    expect(pages.get(archiveTitle)?.text).toBe(`${header}\n\n${paragraph}`);
+    expect(pages.get(talk)?.text).not.toContain(paragraph);
+  });
+
+  it('creates each new direct archive through the shared source', async () => {
+    const { api, pages, addPage } = fakeWiki();
+    const template = `{{בוט ארכוב אוטומטי|מיקום דף ארכיון אחרון=${archiveTitle}|גודל דף ארכיון=80}}`;
+    addPage(talk, `${template}\n\n${paragraph}`);
+    addPage(archiveTitle, 'x'.repeat(80));
+    const model = UserTalkArchiveBotModel(api);
+    const nextArchive = `${talk}/ארכיון 2`;
+
+    await model.archive(required(model.getConfigFromPageContent(talk, template)), [paragraph]);
+
+    expectMoveCycle(api, nextArchive);
+
+    expect(pages.get(nextArchive)?.text).toBe(`${header}\n\n${paragraph}`);
+  });
+
+  it('creates a quarterly closed-discussion archive from the shared source', async () => {
+    const { api, pages, addPage } = fakeWiki();
+    addPage(closedPage, discussion);
+    const model = ClosedDiscussionsArchiveBotModel(api);
+
+    await model.archive(closedPage, [discussion], 'רבעון', null);
+
+    expectMoveCycle(api, quarter);
+
+    expect(pages.get(quarter)?.text).toBe(discussion);
+    expect(pages.get(closedPage)?.text).toBe('');
+  });
+
+  it('creates an explicitly targeted archive and leaves existing archives alone', async () => {
+    const { api, pages, addPage } = fakeWiki();
+    const target = 'משתמש:דוגמה/יעד';
+    const targeted = `==דיון==\n{{מצב|טופל|ארכוב=${target}}}\nתוכן`;
+    addPage(closedPage, targeted);
+    const model = ClosedDiscussionsArchiveBotModel(api);
+
+    await model.archive(closedPage, [targeted], 'מחיקה', null);
+    expectMoveCycle(api, target);
+
+    expect(pages.get(target)?.text).toContain('תוכן');
+
+    api.movePage.mockClear();
+    addPage(closedPage, discussion);
+    addPage(quarter, 'Existing content');
+    await model.archive(closedPage, [discussion], 'רבעון', null);
+
+    expect(api.movePage).not.toHaveBeenCalled();
+    expect(pages.get(quarter)?.text).toBe(`Existing content\n\n${discussion}`);
+  });
+
+  it('recovers a closed-discussion archive after the forward move', async () => {
+    const { api, pages, addPage } = fakeWiki();
+    addPage(closedPage, discussion);
+    await api.movePage(DEFAULT_WATCHLIST_SOURCE, quarter, forwardReason, options);
+
+    await ClosedDiscussionsArchiveBotModel(api).archive(closedPage, [discussion], 'רבעון', null);
+
+    expectMoveCycle(api, quarter);
+
+    expect(pages.get(quarter)?.text).toBe(discussion);
+    expect(pages.get(DEFAULT_WATCHLIST_SOURCE)?.text).toBe('Shared watchlist source');
+  });
+
+  it('creates the undated-discussion tracker through the shared source', async () => {
+    const { api, pages } = fakeWiki();
+
+    await getUndatedParagraphsToArchive(api, talk, [paragraph], { type: 'inactivityDays', inactivityDays: 30 });
+
+    expectMoveCycle(api, tracker);
+
+    expect(pages.get(tracker)?.text).toContain('דיון');
+  });
+
+  it.each([
+    [DEFAULT_WATCHLIST_SOURCE, `{{בוט ארכוב אוטומטי|מיקום דף ארכיון אחרון=${archiveTitle}}}`],
+    [sourceTitle, `{{בוט ארכוב אוטומטי|מיקום דף ארכיון אחרון=${archiveTitle}|דף מקור למעקב=${sourceTitle}}}`],
+  ])('never creates directly if the configured source %s is missing', async (source, template) => {
+    const { api, pages, addPage } = fakeWiki();
+    pages.delete(source);
+    addPage(talk, `${template}\n\n${paragraph}`);
+    const model = UserTalkArchiveBotModel(api);
+    jest.spyOn(logger, 'logWarning').mockImplementation(() => {});
+
+    await expect(model.archive(required(model.getConfigFromPageContent(talk, template)), [paragraph]))
+      .rejects.toThrow('Could not create watched page');
+
+    expect(api.movePage).not.toHaveBeenCalled();
+    expect(api.create).not.toHaveBeenCalled();
+    expect(pages.get(talk)?.text).toContain(paragraph);
+    expect(pages.has(archiveTitle)).toBe(false);
+  });
+
+  it('recovers a user archive after the forward move', async () => {
+    const { api, pages, addPage } = fakeWiki();
+    const template = `{{בוט ארכוב אוטומטי|מיקום דף ארכיון אחרון=${archiveTitle}}}`;
+    addPage(talk, `${template}\n\n${paragraph}`);
+    await api.movePage(DEFAULT_WATCHLIST_SOURCE, archiveTitle, forwardReason, options);
+    const model = UserTalkArchiveBotModel(api);
+
+    await model.archive(required(model.getConfigFromPageContent(talk, template)), [paragraph]);
+
+    expectMoveCycle(api, archiveTitle);
+
+    expect(pages.get(archiveTitle)?.text).toBe(`${header}\n\n${paragraph}`);
+  });
+
+  it('stops if the source changed before the move', async () => {
+    const { api } = fakeWiki();
+    const [source, archive] = await api.info([sourceTitle, archiveTitle]);
+    api.info.mockResolvedValueOnce([{ title: sourceTitle, pageid: 999 }]);
+
+    await expect(prepareWatchedArchive(api, talk, source, archive, 'summary', header))
+      .rejects.toThrow('Source changed before move');
+    expect(api.movePage).not.toHaveBeenCalled();
+  });
+
+  it('stops if a successful move response did not actually move the expected page', async () => {
+    const { api } = fakeWiki();
+    api.movePage.mockResolvedValueOnce();
+
+    await expect(archiveWatchlist.createPage(api, archiveTitle, 'summary', header))
+      .rejects.toThrow('Could not confirm move');
+    expect(api.edit).not.toHaveBeenCalled();
+  });
+
+  it('allows reading unrelated existing pages when the shared source is awaiting recovery elsewhere', async () => {
+    const { api, addPage } = fakeWiki();
+    addPage(quarter, 'Existing archive');
+    await api.movePage(DEFAULT_WATCHLIST_SOURCE, archiveTitle, forwardReason, options);
+
+    await expect(archiveWatchlist.recoverPage(api, quarter, 'summary', header)).resolves.toBe(false);
+    expect(api.edit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    redirect(quarter),
+    '',
+  ])('blocks a suspicious source redirect when the move cannot be verified: %s', async (content) => {
+    const { api, addPage } = fakeWiki();
+    addPage(quarter, 'Possibly displaced source');
+    addPage(DEFAULT_WATCHLIST_SOURCE, content, quarter);
+
+    await expect(archiveWatchlist.recoverPage(api, quarter, 'summary', header))
+      .rejects.toThrow('Could not recover watched page');
+    expect(api.edit).not.toHaveBeenCalled();
+  });
+
+  it('blocks recovery when the source redirect content cannot be read', async () => {
+    const { api, addPage } = fakeWiki();
+    addPage(quarter, 'Possibly displaced source');
+    addPage(DEFAULT_WATCHLIST_SOURCE, redirect(quarter), quarter);
+    const sourcePage = await api.getPage(DEFAULT_WATCHLIST_SOURCE);
+    api.getPage.mockResolvedValueOnce({ ...sourcePage, revisions: undefined });
+
+    await expect(archiveWatchlist.recoverPage(api, quarter, 'summary', header))
+      .rejects.toThrow('Could not recover watched page');
+  });
+
+  it('does not edit archive redirects when a custom source is invalid', async () => {
+    const { api, addPage } = fakeWiki();
+    addPage(archiveTitle, redirect(sourceTitle), sourceTitle);
+    jest.spyOn(logger, 'logWarning').mockImplementation(() => {});
+
+    await expect(archiveWatchlist.recoverPage(api, archiveTitle, 'summary', header, { title: talk, talkPage: talk }))
+      .rejects.toThrow('Could not create watched page');
+    expect(api.edit).not.toHaveBeenCalled();
+  });
+
+  it('does not overwrite the shared source itself', async () => {
+    const { api } = fakeWiki();
+
+    await expect(archiveWatchlist.recoverPage(api, DEFAULT_WATCHLIST_SOURCE, 'summary', header))
+      .rejects.toThrow('Cannot archive into watchlist source');
+    expect(api.edit).not.toHaveBeenCalled();
+  });
+
+  it('fails safely when target metadata is unavailable', async () => {
+    const { api } = fakeWiki();
+    api.info.mockResolvedValueOnce([]);
+
+    await expect(archiveWatchlist.createPage(api, archiveTitle, 'summary', header))
+      .rejects.toThrow('Missing page metadata');
+    expect(api.movePage).not.toHaveBeenCalled();
+  });
+
+  it('does not count a failed redirect edit as archive creation', async () => {
+    const { api, pages } = fakeWiki();
+    api.edit.mockResolvedValueOnce({
+      edit: {
+        title: archiveTitle, result: 'Failure', pageid: 1, contentmodel: 'wikitext',
+      },
+    });
+
+    await expect(archiveWatchlist.createPage(api, archiveTitle, 'summary', header))
+      .rejects.toThrow('Failed to initialize watched page');
+    expect(pages.get(DEFAULT_WATCHLIST_SOURCE)?.text).toBe('Shared watchlist source');
+    expect(pages.get(archiveTitle)?.redirectsTo).toBe(DEFAULT_WATCHLIST_SOURCE);
+    await expect(archiveWatchlist.recoverPage(api, archiveTitle, 'summary', header)).resolves.toBe(true);
+    expect(pages.get(archiveTitle)?.text).toBe(header);
   });
 });
