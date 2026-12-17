@@ -291,3 +291,78 @@ describe('wiki API template data batches', () => {
     expect(base.request.mock.calls[0][0]).toContain('includeMissingTitles=1');
   });
 });
+
+describe('wiki API article content at a date', () => {
+  it('requests the latest revision at or before the given date', async () => {
+    const base = BaseWikiApiMock();
+    base.request.mockResolvedValue({
+      query: {
+        pages: {
+          1: {
+            title: 'שיחת משתמש:דוגמה',
+            revisions: [{
+              revid: 42,
+              timestamp: '2026-12-10T08:00:00Z',
+              slots: { main: { '*': 'old content' } },
+            }],
+          },
+        },
+      },
+    });
+    const date = new Date('2026-12-10T12:00:00Z');
+
+    await expect(WikiApi(base).articleContentAt('שיחת משתמש:דוגמה', date))
+      .resolves.toStrictEqual({ content: 'old content', revid: 42 });
+
+    const params = new URLSearchParams(base.request.mock.calls[0][0]);
+
+    expect(Object.fromEntries(params)).toMatchObject({
+      action: 'query',
+      prop: 'revisions',
+      rvprop: 'content|ids|timestamp',
+      rvslots: 'main',
+      rvlimit: '1',
+      rvdir: 'older',
+      rvstart: date.toISOString(),
+      titles: 'שיחת משתמש:דוגמה',
+    });
+  });
+
+  it('returns null when the page has no revision at or before the date', async () => {
+    const base = BaseWikiApiMock();
+    base.request.mockResolvedValue({
+      query: { pages: { '-1': { title: 'שיחת משתמש:חדש', missing: '' } } },
+    });
+
+    await expect(WikiApi(base).articleContentAt('שיחת משתמש:חדש', new Date('2026-12-10T12:00:00Z')))
+      .resolves.toBeNull();
+  });
+
+  it('returns null when the response has no pages', async () => {
+    const base = BaseWikiApiMock();
+    base.request.mockResolvedValue({ query: {} });
+
+    await expect(WikiApi(base).articleContentAt('Page', new Date('2026-12-10T12:00:00Z')))
+      .resolves.toBeNull();
+  });
+
+  it('returns null when the revision has no revid', async () => {
+    const base = BaseWikiApiMock();
+    base.request.mockResolvedValue({
+      query: { pages: { 1: { title: 'Page', revisions: [{ slots: { main: { '*': 'content' } } }] } } },
+    });
+
+    await expect(WikiApi(base).articleContentAt('Page', new Date('2026-12-10T12:00:00Z')))
+      .resolves.toBeNull();
+  });
+
+  it('returns empty content when the revision has no main slot', async () => {
+    const base = BaseWikiApiMock();
+    base.request.mockResolvedValue({
+      query: { pages: { 1: { title: 'Page', revisions: [{ revid: 7 }] } } },
+    });
+
+    await expect(WikiApi(base).articleContentAt('Page', new Date('2026-12-10T12:00:00Z')))
+      .resolves.toStrictEqual({ content: '', revid: 7 });
+  });
+});

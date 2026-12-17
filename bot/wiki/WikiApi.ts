@@ -41,6 +41,7 @@ export interface IWikiApi {
   registeredUsers(usernames: string[]): Promise<RegisteredUser[]>;
   userPageRedirects(usernames: string[]): Promise<Map<string, string>>;
   articleContent(title: string): Promise<{ content: string, revid: number }>;
+  articleContentAt(title: string, date: Date): Promise<{ content: string, revid: number } | null>;
   pagesContent(titles: string[]): Promise<Record<string, string>>;
   templateData(titles: string[]): Promise<Record<string, TemplateDataPage>>;
   externalUrl(link: string, protocol?: string, namespace?: string): AsyncGenerator<WikiPage[], void, void>;
@@ -283,6 +284,27 @@ export default function WikiApi(baseWikiApi = BaseWikiApi(defaultConfig)): IWiki
     return {
       content: content ?? '',
       revid,
+    };
+  }
+
+  async function articleContentAt(
+    title: string,
+    date: Date,
+  ): Promise<{ content: string, revid: number } | null> {
+    const props = encodeURIComponent('content|ids|timestamp');
+    const path = '?action=query&format=json&prop=revisions'
+      + `&rvprop=${props}&rvslots=main&rvlimit=1&rvdir=older`
+      + `&rvstart=${encodeURIComponent(date.toISOString())}&titles=${encodeURIComponent(title)}`;
+    const result = await request(path);
+    const wikiPages: Record<string, WikiPage> = result.query?.pages ?? {};
+    const revision = Object.values(wikiPages)[0]?.revisions?.[0];
+    if (!revision?.revid) {
+      return null;
+    }
+
+    return {
+      content: revision.slots?.main['*'] ?? '',
+      revid: revision.revid,
     };
   }
 
@@ -612,6 +634,7 @@ export default function WikiApi(baseWikiApi = BaseWikiApi(defaultConfig)): IWiki
     recursiveSubCategories,
     backlinksTo,
     articleContent,
+    articleContentAt,
     pagesContent,
     templateData,
     getPage,
