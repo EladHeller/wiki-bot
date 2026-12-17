@@ -1,12 +1,11 @@
-import { contentFromPage } from '../utilities';
-import { getTemplateData, templateFromArrayData } from '../wiki/newTemplateParser';
-import { IWikiApi } from '../wiki/WikiApi';
-import { parseWikiStructures } from '../wiki/WikiParser';
+import { contentFromPage } from '../../utilities';
+import { getTemplateData, templateFromArrayData } from '../../wiki/newTemplateParser';
+import { IWikiApi } from '../../wiki/WikiApi';
+import { parseWikiStructures } from '../../wiki/WikiParser';
 import {
-  dataTitle, isTickerKey, migrateMarketValueData, readData, templateName, templateTitle,
-} from './templateData';
+  alternateId, dataTitle, isTickerKey, readData, templateName, templateTitle, writeData,
+} from '../../usMarketValue/templateData';
 
-type MigrationWiki = Pick<IWikiApi, 'articleContent' | 'getArticlesWithTemplate' | 'edit'>;
 type Change = { title: string; revid: number; before: string; after: string };
 
 const legacyCall = `{{${dataTitle}|ID={{{ID}}}}}`;
@@ -62,6 +61,22 @@ export function migrateWrapper(content: string): string {
     .replace(legacyDoc, positionalDoc)
     .replaceAll(`{{${templateName}|ID=META}}`, marketValueCall(templateName, 'META', false))
     .replaceAll(`{{${templateName}|ID=timestamp}}`, marketValueCall(templateName, 'META', true));
+}
+
+export function migrateMarketValueData(content: string): string {
+  const { markup, values } = readData(content);
+  const next = Object.fromEntries(Object.entries(values).filter(([key]) => !/\/close(?:-date)?$/.test(key)));
+  Object.keys(values).filter(isTickerKey).forEach((id) => {
+    if (values.timestamp) next[`${id}/date`] ??= values.timestamp;
+    const alias = alternateId(id);
+    if (!alias || Object.hasOwn(values, alias)) return;
+    ['', '/date'].forEach((suffix) => {
+      if (Object.hasOwn(next, `${id}${suffix}`)) next[`${alias}${suffix}`] ??= next[`${id}${suffix}`];
+    });
+  });
+  const changed = Object.keys(next).length !== Object.keys(values).length
+    || Object.keys(next).some((key) => !Object.hasOwn(values, key));
+  return changed ? writeData(content, markup, next) : content;
 }
 
 const exchanges = new Set(['NYSE', 'NASDAQ', 'NYSEAMERICAN', 'NYSEARCA', 'OTCMKTS', 'EPA', 'TYO', 'SHA']);
@@ -122,7 +137,7 @@ export function migrateArticle(content: string, title: string, available: Readon
   return { after, skipped, missing };
 }
 
-export async function migrateUsMarketValues(api: MigrationWiki, apply = false, report = console.log) {
+export default async function migrateUsMarketValues(api: IWikiApi) {
   const data = await api.articleContent(dataTitle);
   const wrapper = await api.articleContent(templateTitle);
   if (!data.content || !data.revid || !wrapper.content || !wrapper.revid) {
@@ -163,17 +178,15 @@ export async function migrateUsMarketValues(api: MigrationWiki, apply = false, r
 
   const edits = changes.filter(({ before, after }) => before !== after);
   for (const change of edits) {
-    if (apply) {
-      const result = await api.edit(change.title, 'התאמת תבנית שווי השוק לנתונים לפי מניה', change.after, change.revid);
-      if ('error' in result || result.edit?.result !== 'Success') {
-        throw new Error(`Market-cap migration failed for ${change.title}: ${JSON.stringify(result)}`);
-      }
+    const result = await api.edit(change.title, 'התאמת תבנית שווי השוק לנתונים לפי מניה', change.after, change.revid);
+    if ('error' in result || result.edit?.result !== 'Success') {
+      throw new Error(`Market-cap migration failed for ${change.title}: ${JSON.stringify(result)}`);
     }
-    report(JSON.stringify(apply ? { title: change.title, revid: change.revid } : change));
+    console.log(JSON.stringify({ title: change.title, revid: change.revid }));
   }
   const summary = {
     pages, edits: edits.length, skipped, missingData,
   };
-  report(JSON.stringify(summary));
+  console.log(JSON.stringify(summary));
   return summary;
 }

@@ -12,27 +12,24 @@ then converts article transclusions to the positional syntax. The wrapper accept
 for any transclusions still awaiting migration. The data template stores market caps and their dates,
 and the bot preserves the preceding values and dates when a lookup fails.
 
-## Preview and apply
+## Running the migration
 
-From the repository root, after installing dependencies:
+The migration is a one-time function in `bot/scripts/oneTime/migrateUsMarketValues.ts`. Call it
+from `main` in `bot/experiments/index.ts` and run `npm run dev` with the normal Wikipedia bot
+credentials configured in `.env`:
 
-```sh
-node --import tsx bot/scripts/migrateUsMarketValues.ts > market-value-preview.jsonl
+```ts
+import migrateUsMarketValues from '../scripts/oneTime/migrateUsMarketValues';
+
+async function main(api: IWikiApi) {
+  await migrateUsMarketValues(api);
+}
 ```
 
-The preview reads Hebrew Wikipedia anonymously and prints the proposed revisions followed by a
-summary, including unpaired or ambiguous date calls. Review the preview before publication.
-
-With the normal Wikipedia bot credentials configured in `.env`, apply the migration in data,
-wrapper, article order:
-
-```sh
-node --env-file=.env --import tsx bot/scripts/migrateUsMarketValues.ts --apply
-```
-
-The script uses the base revision for each edit. An edit conflict stops the run. Rerunning skips
-changes that already landed. Confirm that the data supplier's terms cover publication on Wikipedia
-before enabling the bot.
+It applies the migration in data, wrapper, article order and prints a summary, including unpaired
+or ambiguous date calls. Each edit uses its base revision, so an edit conflict stops the run.
+Rerunning skips changes that already landed. Confirm that the data supplier's terms cover
+publication on Wikipedia before enabling the bot.
 
 The Lambda uses the existing Playwright image. The CloudFormation update replaces the ZIP function
 with `US-stocks-browser-function` and keeps the existing scheduler disabled. The scheduled time is

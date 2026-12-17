@@ -1,11 +1,11 @@
 import {
   afterEach, describe, expect, it, jest,
 } from '@jest/globals';
+import migrateUsMarketValues, {
+  migrateArticle, migrateMarketValueData, migrateWrapper,
+} from '../scripts/oneTime/migrateUsMarketValues';
 import {
-  migrateArticle, migrateUsMarketValues, migrateWrapper,
-} from '../usMarketValue/migration';
-import {
-  dataTitle, migrateMarketValueData, readData, templateName, templateTitle, updateMarketValueData,
+  dataTitle, readData, templateName, templateTitle, updateMarketValueData,
 } from '../usMarketValue/templateData';
 import { WikiPage } from '../types';
 
@@ -119,35 +119,29 @@ describe('uS market value migration', () => {
     expect(migrateArticle(legacy('timestamp'), 'Test', new Set()).skipped).toStrictEqual(['no ticker']);
   });
 
-  it('previews without writing and applies in dependency order using exact revisions', async () => {
+  it('applies in dependency order using exact revisions', async () => {
     const api = migrationApi();
-    const preview = jest.fn();
+    const output = jest.spyOn(console, 'log').mockImplementation(() => {});
 
-    await expect(migrateUsMarketValues(api as any, false, preview)).resolves.toStrictEqual({
+    await expect(migrateUsMarketValues(api as any)).resolves.toStrictEqual({
       pages: 2, edits: 3, skipped: [{ title: 'Missing', reasons: ['missing content or revision'] }], missingData: [],
     });
-    expect(api.edit).not.toHaveBeenCalled();
-    expect(JSON.parse(preview.mock.calls[2][0] as string)).toMatchObject({
-      title: 'Article', before: oldArticle, after: newArticle,
-    });
-
-    await migrateUsMarketValues(api as any, true, jest.fn());
-
     expect(api.edit.mock.calls.map((args) => [args[0], args[3]])).toStrictEqual([
       [dataTitle, 1], [templateTitle, 2], ['Article', 4],
     ]);
+    expect(output).toHaveBeenCalledWith(JSON.stringify({ title: 'Article', revid: 4 }));
   });
 
   it('stops on edit conflicts and missing revisions', async () => {
     const api = migrationApi();
     api.edit.mockResolvedValueOnce({ error: { code: 'editconflict' } });
 
-    await expect(migrateUsMarketValues(api as any, true, jest.fn())).rejects.toThrow('migration failed');
+    await expect(migrateUsMarketValues(api as any)).rejects.toThrow('migration failed');
     expect(api.edit).toHaveBeenCalledTimes(1);
 
     api.articleContent.mockResolvedValueOnce({ content: '', revid: 0 });
 
-    await expect(migrateUsMarketValues(api as any, false, jest.fn())).rejects.toThrow('Unable to read');
+    await expect(migrateUsMarketValues(api as any)).rejects.toThrow('Unable to read');
   });
 
   it('reports missing data, unmatched dates and pages that require no change', async () => {

@@ -21,7 +21,7 @@ import { logger } from '../../utilities/logger';
 
 export type ArchiveType = 'רבעון' | 'תבנית ארכיון' | 'תבנית ארכיון עם יעד' | 'מחיקה';
 export type TargetedArchiveRegularArchiveMode = 'תבנית הועבר' | 'ארכוב כפול';
-export const CONFIG_PAGE_TITLE = 'ויקיפדיה:בוט/ארכוב דיונים';
+const CONFIG_PAGE_TITLE = 'ויקיפדיה:בוט/ארכוב דיונים';
 const CONFIG_TABLE_ID = 'archive-config';
 const TABLE_ATTRIBUTE = /([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S+))/g;
 export type PageToArchive = {
