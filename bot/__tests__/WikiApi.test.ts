@@ -254,3 +254,40 @@ describe('wiki API knowledge-expert lookups', () => {
     expect(result.value).toStrictEqual([{ revid: 2 }]);
   });
 });
+
+describe('wiki API template data batches', () => {
+  const titles = Array.from({ length: 51 }, (_, index) => `תבנית:דוגמה${index}`);
+  const titlesOf = (path: string) => new URLSearchParams(path).get('titles')?.split('|') ?? [];
+
+  it('fetches page contents in batches of 50', async () => {
+    const base = BaseWikiApiMock();
+    base.request.mockImplementation(async (path: string) => ({
+      query: {
+        pages: Object.fromEntries(titlesOf(path).map((title, index) => [index, {
+          title,
+          revisions: [{ revid: 1, slots: { main: { '*': `content of ${title}` } } }],
+        }])),
+      },
+    }));
+
+    const contents = await WikiApi(base).pagesContent(titles);
+
+    expect(Object.keys(contents)).toHaveLength(51);
+    expect(contents['תבנית:דוגמה50']).toBe('content of תבנית:דוגמה50');
+    expect(base.request).toHaveBeenCalledTimes(2);
+  });
+
+  it('fetches TemplateData in batches of 50, including missing titles', async () => {
+    const base = BaseWikiApiMock();
+    base.request.mockImplementation(async (path: string) => ({
+      pages: Object.fromEntries(titlesOf(path).map((title, index) => [index, { title, params: {} }])),
+    }));
+
+    const data = await WikiApi(base).templateData(titles);
+
+    expect(Object.keys(data)).toHaveLength(51);
+    expect(base.request).toHaveBeenCalledTimes(2);
+    expect(base.request.mock.calls[0][0]).toContain('action=templatedata');
+    expect(base.request.mock.calls[0][0]).toContain('includeMissingTitles=1');
+  });
+});

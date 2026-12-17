@@ -734,6 +734,22 @@ Resources:
             Name: usurped-domains-scheduler
             Enabled: false
 
+  TemplateDataMapsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: template-data-maps-function
+      Handler: dist/maintenance/templateDataMaps/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
+      Timeout: 300
+      Events:
+        Schedule:
+          Type: Schedule
+          Properties:
+            Schedule: cron(0 8 15 * ? *)
+            Name: template-data-maps-scheduler
+            Enabled: false
+
   MainPageCheckFunction:
     Type: AWS::Serverless::Function
     Properties:

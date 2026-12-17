@@ -14,6 +14,12 @@ import { contentFromPage, objectToFormData } from '../utilities';
 import BaseWikiApi, { defaultConfig } from './BaseWikiApi';
 
 type RegisteredUser = { name: string; registration: string | null };
+export type TemplateDataPage = {
+  title: string;
+  missing?: string | boolean;
+  params?: unknown;
+  maps?: { wikidata?: Record<string, string> };
+};
 type RevisionFilters = { user?: string; since?: Date };
 type MoveOptions = { moveTalk?: boolean; watchlist?: 'nochange' };
 
@@ -35,6 +41,8 @@ export interface IWikiApi {
   registeredUsers(usernames: string[]): Promise<RegisteredUser[]>;
   userPageRedirects(usernames: string[]): Promise<Map<string, string>>;
   articleContent(title: string): Promise<{ content: string, revid: number }>;
+  pagesContent(titles: string[]): Promise<Record<string, string>>;
+  templateData(titles: string[]): Promise<Record<string, TemplateDataPage>>;
   externalUrl(link: string, protocol?: string, namespace?: string): AsyncGenerator<WikiPage[], void, void>;
   info(titles: string[]): Promise<PageInfo[]>;
   purge(titles: string[]): Promise<any>;
@@ -276,6 +284,34 @@ export default function WikiApi(baseWikiApi = BaseWikiApi(defaultConfig)): IWiki
       content: content ?? '',
       revid,
     };
+  }
+
+  async function pagesContent(titles: string[]): Promise<Record<string, string>> {
+    const contents: Record<string, string> = {};
+    for (let index = 0; index < titles.length; index += 50) {
+      const batch = encodeURIComponent(titles.slice(index, index + 50).join('|'));
+      const path = `?action=query&format=json&prop=revisions&rvprop=content%7Cids&rvslots=main&titles=${batch}`;
+      const result = await request(path);
+      const pages: Record<string, WikiPage> = result.query?.pages ?? {};
+      for (const page of Object.values(pages)) {
+        contents[page.title] = contentFromPage(page).content ?? '';
+      }
+    }
+    return contents;
+  }
+
+  async function templateData(titles: string[]): Promise<Record<string, TemplateDataPage>> {
+    const data: Record<string, TemplateDataPage> = {};
+    for (let index = 0; index < titles.length; index += 50) {
+      const batch = encodeURIComponent(titles.slice(index, index + 50).join('|'));
+      const path = `?action=templatedata&format=json&includeMissingTitles=1&titles=${batch}`;
+      const result = await request(path);
+      const pages: Record<string, TemplateDataPage> = result.pages ?? {};
+      for (const page of Object.values(pages)) {
+        data[page.title] = page;
+      }
+    }
+    return data;
   }
 
   async function* getArticleRevisions(
@@ -576,6 +612,8 @@ export default function WikiApi(baseWikiApi = BaseWikiApi(defaultConfig)): IWiki
     recursiveSubCategories,
     backlinksTo,
     articleContent,
+    pagesContent,
+    templateData,
     getPage,
     registeredUsers,
     userPageRedirects,

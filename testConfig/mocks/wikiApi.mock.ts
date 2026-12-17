@@ -30,6 +30,8 @@ export default function WikiApiMock(base: Partial<Mocked<IWikiApi>> = {}): Mocke
     articleContent:
       base.articleContent
       ?? jest.fn<(title: string) => Promise<any>>(),
+    pagesContent: base.pagesContent ?? jest.fn<IWikiApi['pagesContent']>(),
+    templateData: base.templateData ?? jest.fn<IWikiApi['templateData']>(),
     externalUrl:
       base.externalUrl
       ?? jest.fn<(link: string, protocol?: string, namespace?: string) => AsyncGenerator<WikiPage[], void, void>>(),
