@@ -106,6 +106,7 @@ describe('bot help experiment', () => {
       targetedArchiveRegularArchiveMode: 'תבנית הועבר' as const,
       addNewState: true,
       updateInDiscussionState: false,
+      archivePrefix: null,
     };
     const context = wikiContextForPage(rule.page, '2026-11-18T00:00:00Z', [{ ...rule, page: 'Other page' }, rule]);
 

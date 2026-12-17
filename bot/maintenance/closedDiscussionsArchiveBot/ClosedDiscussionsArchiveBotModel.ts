@@ -21,7 +21,7 @@ import { logger } from '../../utilities/logger';
 
 export type ArchiveType = 'רבעון' | 'תבנית ארכיון' | 'תבנית ארכיון עם יעד' | 'מחיקה';
 export type TargetedArchiveRegularArchiveMode = 'תבנית הועבר' | 'ארכוב כפול';
-const CONFIG_PAGE_TITLE = 'ויקיפדיה:בוט/ארכוב דיונים';
+export const CONFIG_PAGE_TITLE = 'ויקיפדיה:בוט/ארכוב דיונים';
 const CONFIG_TABLE_ID = 'archive-config';
 const TABLE_ATTRIBUTE = /([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S+))/g;
 export type PageToArchive = {
@@ -33,6 +33,7 @@ export type PageToArchive = {
   targetedArchiveRegularArchiveMode: TargetedArchiveRegularArchiveMode;
   addNewState: boolean;
   updateInDiscussionState: boolean;
+  archivePrefix: string | null;
 };
 
 const SUMMARY_PREFIX = `[[${CONFIG_PAGE_TITLE}|בוט ארכוב דיונים]]`;
@@ -48,6 +49,7 @@ export interface IClosedDiscussionsArchiveBotModel {
     targetedArchiveRegularArchiveMode?: TargetedArchiveRegularArchiveMode,
     addNewState?: boolean,
     updateInDiscussionState?: boolean,
+    archivePrefix?: string | null,
   ): Promise<void>;
 }
 
@@ -285,6 +287,7 @@ export function parseArchiveConfiguration(content: string): PageToArchive[] {
       const targetedArchiveRegularArchiveMode = isValidArchiveMode ? archiveModeText : 'תבנית הועבר';
       const addNewState = isYes(row.fields[6]?.toString());
       const updateInDiscussionState = isYes(row.fields[7]?.toString());
+      const archivePrefix = row.fields[8]?.toString().replace(/_/g, ' ').replace(/\s+/g, ' ').trim() || null;
       return {
         page,
         statuses: (row.fields[1] as string).split(',').map((status) => status.trim()) as string[],
@@ -294,6 +297,7 @@ export function parseArchiveConfiguration(content: string): PageToArchive[] {
         targetedArchiveRegularArchiveMode,
         addNewState,
         updateInDiscussionState,
+        archivePrefix,
       };
     });
 }
@@ -487,6 +491,7 @@ export default function ClosedDiscussionsArchiveBotModel(
     archivableParagraphs: string[],
     archiveNavigatePage: string | null,
     targetedArchiveRegularArchiveMode: TargetedArchiveRegularArchiveMode,
+    archivePrefix: string | null,
   ): Promise<void> {
     if (!archiveNavigatePage) {
       throw new Error('archiveNavigatePage is required for template archive with target');
@@ -498,6 +503,7 @@ export default function ClosedDiscussionsArchiveBotModel(
       navigateContent.content,
       pageTitle,
       'subpage-only',
+      archivePrefix,
     );
 
     if ('error' in archiveTitleResult) {
@@ -593,6 +599,7 @@ export default function ClosedDiscussionsArchiveBotModel(
     archivableParagraphs: string[],
     archiveNavigatePage: string | null,
     targetedArchiveRegularArchiveMode: TargetedArchiveRegularArchiveMode,
+    archivePrefix: string | null,
   ): Promise<void> {
     if (!archiveNavigatePage) {
       throw new Error('archiveNavigatePage is required for template archive with target');
@@ -608,6 +615,7 @@ export default function ClosedDiscussionsArchiveBotModel(
           navigateContent.content,
           pageTitle,
           'subpage-only',
+          archivePrefix,
         );
 
         if ('error' in archiveTitleResult) {
@@ -664,6 +672,7 @@ export default function ClosedDiscussionsArchiveBotModel(
   async function getRegularArchivePageTitle(
     pageTitle: string,
     archiveNavigatePage: string,
+    archivePrefix: string | null,
   ): Promise<string> {
     const navigateContent = await getContent(wikiApi, archiveNavigatePage);
     const archiveTitleResult = await getArchiveTitle(
@@ -671,6 +680,7 @@ export default function ClosedDiscussionsArchiveBotModel(
       navigateContent.content,
       pageTitle,
       'subpage-only',
+      archivePrefix,
     );
     if ('error' in archiveTitleResult) {
       throw new Error(`Failed to get archive title: ${archiveTitleResult.error}`);
@@ -683,6 +693,7 @@ export default function ClosedDiscussionsArchiveBotModel(
     archivableParagraphs: string[],
     archiveNavigatePage: string | null,
     targetedArchiveRegularArchiveMode: TargetedArchiveRegularArchiveMode,
+    archivePrefix: string | null,
   ): Promise<void> {
     const targetedParagraphs = archivableParagraphs.filter(
       (paragraph) => getStatusTemplateData(paragraph, pageTitle)?.archive != null,
@@ -692,7 +703,7 @@ export default function ClosedDiscussionsArchiveBotModel(
     );
 
     const regularArchivePage = archiveNavigatePage
-      ? await getRegularArchivePageTitle(pageTitle, archiveNavigatePage)
+      ? await getRegularArchivePageTitle(pageTitle, archiveNavigatePage, archivePrefix)
       : '';
 
     const archivedParagraphs = await archiveTargetedParagraphsInDeleteMode(
@@ -717,7 +728,15 @@ export default function ClosedDiscussionsArchiveBotModel(
     targetedArchiveRegularArchiveMode: TargetedArchiveRegularArchiveMode = 'תבנית הועבר',
     addNewState = false,
     updateInDiscussionState = false,
+    archivePrefix: string | null = null,
   ): Promise<void> {
+    const normalizedArchivePrefix = archivePrefix?.replace(/_/g, ' ').replace(/\s+/g, ' ').trim() || null;
+    if (normalizedArchivePrefix && (archiveType === 'רבעון' || !archiveNavigatePage)) {
+      throw new Error(
+        `archivePrefix requires an archive navigation page and a non-quarterly archive type: page=${pageTitle}; archiveType=${archiveType}; archivePrefix=${normalizedArchivePrefix}`,
+      );
+    }
+
     await updateSourcePageStates(wikiApi, pageTitle, addNewState, updateInDiscussionState);
 
     if (archivableParagraphs.length === 0) {
@@ -732,6 +751,7 @@ export default function ClosedDiscussionsArchiveBotModel(
         archivableParagraphs,
         archiveNavigatePage,
         targetedArchiveRegularArchiveMode,
+        normalizedArchivePrefix,
       );
     } else if (archiveType === 'תבנית ארכיון עם יעד') {
       await archiveWithTargetTemplateAlgorithm(
@@ -739,6 +759,7 @@ export default function ClosedDiscussionsArchiveBotModel(
         archivableParagraphs,
         archiveNavigatePage,
         targetedArchiveRegularArchiveMode,
+        normalizedArchivePrefix,
       );
     } else if (archiveType === 'מחיקה') {
       await archiveWithDeleteAlgorithm(
@@ -746,6 +767,7 @@ export default function ClosedDiscussionsArchiveBotModel(
         archivableParagraphs,
         archiveNavigatePage,
         targetedArchiveRegularArchiveMode,
+        normalizedArchivePrefix,
       );
     } else {
       throw new Error(`Unknown archive type: ${archiveType}`);

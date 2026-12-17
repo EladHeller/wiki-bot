@@ -11,7 +11,8 @@ const UNDATED_PARAGRAPH_TRACKER_PAGE = 'ויקיפדיה:בוט/ארכוב פס�
 const UNDATED_PARAGRAPH_TRACKER_HEADERS = ['דף', 'כותרת פסקה', 'תאריך הוספה'];
 const UNDATED_PARAGRAPH_TRACKER_SUMMARY = 'בוט ארכוב: עדכון טבלת פסקאות ללא תאריך';
 
-export type ArchiveTitleError = 'תיבת ארכיון לא נמצאה' | 'התוכן של תיבת הארכיון לא נמצא' | 'לא נמצא דף ארכיון פעיל';
+export type ArchiveTitleError = 'תיבת ארכיון לא נמצאה' | 'התוכן של תיבת הארכיון לא נמצא' | 'לא נמצא דף ארכיון פעיל'
+  | `לא נמצא דף ארכיון פעיל התואם לתחילית "${string}"`;
 export type ArchiveTitleResult = { archiveTitle: string } | { error: ArchiveTitleError };
 export type ArchiveLinkStrategy = 'any' | 'prefer-subpage' | 'subpage-only';
 export type UndatedParagraphArchivePolicy = { type: 'inactivityDays'; inactivityDays: number } | {
@@ -265,11 +266,30 @@ export async function removeArchivedUndatedParagraphsFromTracker(
   await saveTrackerRows(api, filteredRows, revid);
 }
 
+function normalizeTitlePart(value: string): string {
+  return value.replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function matchesArchivePrefix(archiveTitle: string, pageTitle: string, archivePrefix: string): boolean {
+  const normalizedTitle = normalizeTitlePart(archiveTitle);
+  const subpagePrefix = `${normalizeTitlePart(pageTitle)}/`;
+  if (!normalizedTitle.startsWith(subpagePrefix)) {
+    return false;
+  }
+  const subpageName = normalizedTitle.slice(subpagePrefix.length);
+  const normalizedPrefix = normalizeTitlePart(archivePrefix);
+  if (!subpageName.startsWith(`${normalizedPrefix} `)) {
+    return false;
+  }
+  return /^\d+$/.test(subpageName.slice(normalizedPrefix.length + 1));
+}
+
 export async function getLastActiveArchiveLink(
   api: IWikiApi,
   archiveBoxContent: string,
   pageTitle: string,
   strategy: ArchiveLinkStrategy = 'any',
+  archivePrefix: string | null = null,
 ): Promise<string | null> {
   const reversedLinks = getInnerLinks(archiveBoxContent)
     .map(({ link }) => resolveArchiveTitle(pageTitle, link))
@@ -278,7 +298,11 @@ export async function getLastActiveArchiveLink(
   const subpageLinks = reversedLinks.filter(isSubpage);
   let candidates: string[];
 
-  if (strategy === 'subpage-only') {
+  if (archivePrefix) {
+    candidates = reversedLinks.filter(
+      (archiveTitle) => matchesArchivePrefix(archiveTitle, pageTitle, archivePrefix),
+    );
+  } else if (strategy === 'subpage-only') {
     candidates = subpageLinks;
   } else if (strategy === 'prefer-subpage') {
     candidates = [
@@ -304,6 +328,7 @@ export async function getArchiveTitle(
   pageContent: string,
   pageTitle: string,
   strategy: ArchiveLinkStrategy = 'any',
+  archivePrefix: string | null = null,
 ): Promise<ArchiveTitleResult> {
   const simpleArchiveBox = findTemplate(pageContent, SIMPLE_ARCHIVE_BOX_TEMPLATE, pageTitle);
   const autoArchiveBox = findTemplate(pageContent, AUTO_ARCHIVE_BOX_TEMPLATE, pageTitle);
@@ -321,9 +346,19 @@ export async function getArchiveTitle(
   if (!archiveBoxContent) {
     return { error: 'התוכן של תיבת הארכיון לא נמצא' };
   }
-  const archiveTitle = await getLastActiveArchiveLink(api, archiveBoxContent, pageTitle, strategy);
+  const archiveTitle = await getLastActiveArchiveLink(
+    api,
+    archiveBoxContent,
+    pageTitle,
+    strategy,
+    archivePrefix,
+  );
   if (!archiveTitle) {
-    return { error: 'לא נמצא דף ארכיון פעיל' };
+    return {
+      error: archivePrefix
+        ? `לא נמצא דף ארכיון פעיל התואם לתחילית "${archivePrefix}"`
+        : 'לא נמצא דף ארכיון פעיל',
+    };
   }
 
   return { archiveTitle };

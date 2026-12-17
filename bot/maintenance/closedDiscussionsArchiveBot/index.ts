@@ -24,6 +24,7 @@ export default async function closedDiscussionsArchiveBot() {
         pageConfig.targetedArchiveRegularArchiveMode,
         pageConfig.addNewState,
         pageConfig.updateInDiscussionState,
+        pageConfig.archivePrefix,
       );
       console.log(`Archived ${archivableParagraphs.length} paragraphs`);
     } catch (error) {
