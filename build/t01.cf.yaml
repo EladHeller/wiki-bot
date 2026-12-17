@@ -741,7 +741,6 @@ Resources:
       Handler: dist/maintenance/templateDataMaps/index.main
       Policies:
         - !Ref RecordRunHistoryPolicy
-      ReservedConcurrentExecutions: 1
       Timeout: 300
       Events:
         Schedule:
