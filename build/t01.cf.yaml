@@ -310,16 +310,22 @@ Resources:
 
   ArchiveClosedDiscussionsFunction:
     Type: AWS::Serverless::Function
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Use local civil time so daylight saving changes do not shift the morning run.
     Properties:
       FunctionName: archive-closed-discussions-function
       Handler: dist/maintenance/closedDiscussionsArchiveBot/index.main
       Policies:
         - !Ref RecordRunHistoryPolicy
       Events:
-        Schedule:
-          Type: Schedule
+        Morning:
+          Type: ScheduleV2
           Properties:
-            Schedule: cron(0 7 ? * 1-5,7 *)
+            ScheduleExpression: cron(0 9 ? * SUN-FRI *)
+            ScheduleExpressionTimezone: Asia/Jerusalem
+            FlexibleTimeWindow:
+              Mode: 'OFF'
             Name: archive-closed-discussions-scheduler
 
   ArchiveUserTalkFunction:
