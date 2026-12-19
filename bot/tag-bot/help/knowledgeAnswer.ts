@@ -2,6 +2,7 @@ import type OpenAI from 'openai';
 import { logger } from '../../utilities/logger';
 import codeSources, { repositorySource } from './codeSources';
 import { findKnowledgeIndex, knowledgePages } from './knowledgeIndex';
+import { reasoningParams } from './model';
 
 const wikiSources = new Map(knowledgePages.map((title) => [title, { label: title, reference: title }] as const));
 const genericTerms = new Set([
@@ -76,6 +77,7 @@ export default async function answerFromKnowledge(
     if (sources.length === 0 && initial.some((source) => source.repository)) {
       const translation = await client.responses.create({
         model,
+        ...reasoningParams(model),
         instructions: 'Translate the concrete operation named in the Hebrew question into concise English code search terms. Preserve the subject. Return keywords only. Do not answer or guess another operation.',
         input: question,
         max_output_tokens: 100,
@@ -93,6 +95,7 @@ export default async function answerFromKnowledge(
     const byId = new Map(passages.map((passage) => [passage.id, passage.reference]));
     const response = await client.responses.create({
       model,
+      ...reasoningParams(model),
       instructions,
       input: JSON.stringify({
         question,

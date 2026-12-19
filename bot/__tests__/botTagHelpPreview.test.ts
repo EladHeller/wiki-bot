@@ -183,6 +183,17 @@ describe('tag help preview', () => {
     })]]);
   });
 
+  it('disables reasoning for gpt-6 models so the output cap is not spent on it', async () => {
+    const create = jest.fn(async () => ({ status: 'completed', output_text: '{"intent":"start"}' }));
+    const client = { responses: { create } } as unknown as OpenAI;
+    const classify = createHelpClassifier(client, 'gpt-6-luna');
+
+    await expect(classify('שאלה', page)).resolves.toBe('start');
+    expect(create.mock.calls).toStrictEqual([[expect.objectContaining({
+      model: 'gpt-6-luna', reasoning: { effort: 'none' },
+    })]]);
+  });
+
   it.each([
     { status: 'incomplete', output_text: '{"intent":"start"}' },
     { status: 'completed', output_text: '' },
