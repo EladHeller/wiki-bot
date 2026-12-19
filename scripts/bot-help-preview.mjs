@@ -4,7 +4,7 @@ import { createHelpClassifier, previewTagHelp } from '../dist/tag-bot/help/previ
 import { helpCases } from '../dist/experiments/botHelp/cases.js';
 
 const output = 'experiment-output/bot-help';
-const model = process.env.BOT_HELP_MODEL || 'gpt-4o-mini';
+const model = process.env.BOT_HELP_MODEL || 'gpt-6-luna';
 const manifest = JSON.parse(await fs.readFile(`${output}/manifest.json`, 'utf8'));
 const seedIntents = [
   'start', 'preserve', 'missing-destination', 'prevent-overflow', 'newsletters',

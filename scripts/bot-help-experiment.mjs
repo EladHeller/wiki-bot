@@ -12,7 +12,7 @@ import { parseArchiveConfiguration } from '../dist/maintenance/closedDiscussions
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const output = path.join(root, 'experiment-output/bot-help');
-const model = process.env.BOT_HELP_MODEL || 'gpt-4o-mini';
+const model = process.env.BOT_HELP_MODEL || 'gpt-6-luna';
 const prepareOnly = process.argv.includes('--prepare');
 if (process.argv.slice(2).some((argument) => argument !== '--prepare')) throw new Error('Only --prepare is supported');
 await fs.mkdir(output, { recursive: true });

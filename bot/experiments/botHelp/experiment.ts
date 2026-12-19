@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import OpenAI, { toFile } from 'openai';
 import { HelpCase, HelpTopic } from './cases';
 import { PageToArchive } from '../../maintenance/closedDiscussionsArchiveBot/ClosedDiscussionsArchiveBotModel';
+import { reasoningParams } from '../../tag-bot/help/model';
 
 export type Source = {
   id: string;
@@ -213,6 +214,7 @@ export async function runExperiment(
         .map((source) => source.text));
       const answer = await client.responses.create({
         model,
+        ...reasoningParams(model),
         instructions,
         input: JSON.stringify({
           question: testCase.question,

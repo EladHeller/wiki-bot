@@ -12,7 +12,7 @@ export default async function verifyKnowledgeIndex(client, sources) {
     if (first.uploaded !== sources.length || unchanged.changed || second.uploaded !== 1) {
       throw new Error('Unexpected file upload count during staged refresh');
     }
-    const models = ['gpt-4o-mini', 'gpt-4.1-mini'];
+    const models = ['gpt-6-luna', 'gpt-4o-mini'];
     const checks = await Promise.all(models.map(async (model) => {
       const documentation = await answerFromKnowledge(
         client, model, 'מאיפה Sapper-bot מביא את המצעד השבועי של מדיה פורסט?', scope,

@@ -1,5 +1,6 @@
 import OpenAI from 'openai';
 import instructions from './instructions';
+import { DEFAULT_BOT_HELP_MODEL, reasoningParams } from '../help/model';
 
 const vectorId = process.env.VECTOR_STORE_ID;
 const openai = new OpenAI();
@@ -8,7 +9,8 @@ export default async function askGPT(question: string) {
     throw new Error('No assistant ID');
   }
   const resp = await openai.responses.create({
-    model: 'gpt-4o-mini',
+    model: DEFAULT_BOT_HELP_MODEL,
+    ...reasoningParams(DEFAULT_BOT_HELP_MODEL),
     instructions,
     input: question,
     tool_choice: {

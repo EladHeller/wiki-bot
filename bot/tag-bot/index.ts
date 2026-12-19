@@ -10,6 +10,7 @@ import askGPT from './gpt-bot/askGPT';
 import tagCommandPattern from './commands';
 import { answerTagHelp, createHelpClassifier } from './help/preview';
 import answerFromKnowledge from './help/knowledgeAnswer';
+import { DEFAULT_BOT_HELP_MODEL } from './help/model';
 import ClosedDiscussionsArchiveBotModel from '../maintenance/closedDiscussionsArchiveBot/ClosedDiscussionsArchiveBotModel';
 import { logger } from '../utilities/logger';
 import { checkExternalLinks } from './actions/checkPage';
@@ -199,7 +200,7 @@ async function helpAction(api: IWikiApi, notification: WikiNotification, questio
   let answer: string;
   try {
     const client = new OpenAI({ maxRetries: 0, timeout: 30_000 });
-    const model = process.env.BOT_HELP_MODEL || 'gpt-4o-mini';
+    const model = process.env.BOT_HELP_MODEL || DEFAULT_BOT_HELP_MODEL;
     const classify = createHelpClassifier(client, model);
     const archive = ClosedDiscussionsArchiveBotModel(api);
     const lookup = (query: string) => answerFromKnowledge(client, model, query);
