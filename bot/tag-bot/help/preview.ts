@@ -3,6 +3,7 @@ import type { PageToArchive } from '../../maintenance/closedDiscussionsArchiveBo
 import type { WikiNotification } from '../../types';
 import tagCommandPattern from '../commands';
 import answerKnownOperation from './operationHelp';
+import { reasoningParams } from './model';
 import {
   describeConfiguredTiming, findRequestedStatus, fixedAnswers, HelpIntent, helpIntents,
 } from './answers';
@@ -34,6 +35,7 @@ export function createHelpClassifier(client: OpenAI, model: string): Classifier 
   return async (question, page) => {
     const response = await client.responses.create({
       model,
+      ...reasoningParams(model),
       instructions,
       input: JSON.stringify({ question, page }),
       text: {
