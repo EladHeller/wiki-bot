@@ -424,7 +424,7 @@ describe('scope and report', () => {
       '{{#invoke:תבנית מידע|מידע|\n|מדינה-ויקינתונים=P17\n}}',
       { params: { מדינה: {} }, maps: { wikidata: {} } },
     );
-    const report = formatReport([analysis], ['תבנית:בלי נתונים'], '2026-12-17');
+    const report = formatReport([analysis], [{ title: 'תבנית:בלי נתונים', unassigned: [] }], '2026-12-17');
 
     expect(report).toContain('לא בוצעו עריכות בתבניות');
     expect(report).toContain('<code><nowiki>{{{פרמטר|{{#property:P}}}}</nowiki></code>');
@@ -613,6 +613,7 @@ describe('report formatting branches', () => {
     conflicts: [],
     missingParam: [],
     notDerived: [],
+    unassigned: [],
   };
   const mapping = {
     property: 'P17', param: 'מדינה', kind: 'safe' as const, source: 'explicit' as const,
@@ -647,6 +648,20 @@ describe('report formatting branches', () => {
     const wikitext = '{{#invoke:תבנית מידע|מידע|\n|תמונה-ויקינתונים=P18\n}}';
 
     expect(byProperty(wikitext, params('תמונה')).P18.source).toBe('explicit');
+  });
+
+  it('reports an unassigned property even without TemplateData', async () => {
+    const title = 'תבנית:בלי נתונים';
+    const api = {
+      categroyTitles: async function* category() { yield [{ title }]; },
+      searchPages: async function* search() { yield []; },
+      templateData: async () => ({}),
+      pagesContent: async () => ({ ...luaSources, [title]: '{{#property:P54}}' }),
+    };
+    const result = await buildReport(api as never, '2026-12-20');
+
+    expect(result.withoutTemplateData).toBe(1);
+    expect(result.report).toContain('מאפיינים ללא שיוך לשדה: P54 (קוד התבנית)');
   });
 
   it('tolerates missing page content in buildReport', async () => {

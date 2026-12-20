@@ -3,9 +3,10 @@ import { contentFromPage } from '../../utilities';
 import WikiApi, { IWikiApi } from '../../wiki/WikiApi';
 import shabathProtectorDecorator from '../../decorators/shabathProtector';
 import {
-  analyzeTemplate, formatReport, mergeScopeTitles, TemplateAnalysis,
+  analyzeTemplate, formatReport, invokedModules, mergeScopeTitles, TemplateAnalysis, TemplateWithoutData,
 } from './core';
 import { deriveLuaProfiles, LUA_MODULE_PAGES } from './luaProfiles';
+import { loadLuaAudit } from './moduleAudit';
 
 const REPORT_PAGE = 'ויקיפדיה:בוט/רענון maps ב-TemplateData';
 const SUMMARY = 'עדכון דוח רענון maps ב-TemplateData';
@@ -35,18 +36,21 @@ export async function buildReport(api: ReportApi, date: string) {
   ]);
 
   const profiles = deriveLuaProfiles(contents);
+  const units = titles.flatMap((title) => invokedModules(contents[title] ?? ''));
+  const audit = await loadLuaAudit(api, units, contents);
   const results: TemplateAnalysis[] = [];
-  const withoutTemplateData: string[] = [];
+  const withoutTemplateData: TemplateWithoutData[] = [];
   for (const title of titles) {
     const data = templateData[title];
+    const analysis = analyzeTemplate(title, contents[title] ?? '', data ?? {}, profiles, audit.modules);
     if (!data || data.missing != null || data.params === undefined) {
-      withoutTemplateData.push(title);
+      withoutTemplateData.push({ title, unassigned: analysis.unassigned });
     } else {
-      results.push(analyzeTemplate(title, contents[title] ?? '', data, profiles));
+      results.push(analysis);
     }
   }
 
-  const report = formatReport(results, withoutTemplateData, date);
+  const report = formatReport(results, withoutTemplateData, date, audit.unavailable);
   const additions = results.reduce((sum, result) => sum + result.additions.length, 0);
   return {
     templates: results.length,

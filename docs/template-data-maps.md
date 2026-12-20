@@ -14,12 +14,14 @@ in the report, not created.
 
 ## Derivation
 
-Each run reads the template wikitext and the current source of the shared Lua modules in the
-same batch reader. The bot parses the Lua as syntax and derives mappings through the recognized
-calls and argument bindings. Module source is never executed by the bot.
+Each run reads the template wikitext, discovers its literal #invoke calls, and follows literal
+require and mw.loadData references to Lua modules. The bot parses each discovered source as
+syntax and derives mappings through the recognized calls and argument bindings. Module source
+is never executed by the bot.
 
 - Explicit `-ויקינתונים`, `-ויקינתונים-מרובה`, `-ויקינתונים-פשוט` and `-ויקינתונים-גובר`
   invocation parameters and the `{{{param|{{#property:P}}}}` fallback come from template wikitext.
+  Information rows using the Wikidata fallback templates can also bind the override parameter.
 - The generic infobox, personality, and official website profiles come from their Lua source.
   This includes the image fallback, native-name priority, life events, and activity dates.
 - For טווח זמנים, explicitly configured properties and target fields come from the same
@@ -30,8 +32,9 @@ calls and argument bindings. Module source is never executed by the bot.
 
 Image slots and row labels resolve to the referenced user parameter where possible. Parameter
 aliases are converted to their canonical TemplateData names before comparing or proposing mappings.
-The Lua extraction is specific to the supported module call patterns. A missing or unparsable
-required module aborts the run before publishing the report.
+A missing or unparsable core module aborts report generation. Optional modules whose source
+could not be analyzed appear in the report. The scan follows named imports, so a module name
+computed at runtime may require manual investigation.
 
 ## Classification
 
@@ -44,6 +47,9 @@ The report separates safe additions from cases that need a human decision:
 - Properties that feed multiple parameters, such as P26 and P451 for בן זוג/בת זוג, are reported
   as ambiguous, including when an existing mapping uses one of the targets.
 - Conflicts with existing `maps`, and target parameters missing from TemplateData, are reported.
+- A recognized property read with no known field appears as an unassigned property, accompanied by
+  the module or template source. This includes templates without TemplateData. A read can be
+  conditional or used for a check, so these observations do not imply a proposed map.
 - Existing `maps` entries that cannot be derived are never proposed for deletion; they may come
   from other modules or manual edits.
 

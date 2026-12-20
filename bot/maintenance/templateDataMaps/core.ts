@@ -1,8 +1,9 @@
 import { findStructureAtIndex, parseTransclusion } from '../../wiki/WikiParser';
 import { getTemplateArrayData, getTemplateData } from '../../wiki/newTemplateParser';
 import {
-  INFOBOX, LuaProfiles, NAVIGATION, PERSON, TIME_RANGE, WEBSITE,
+  INFOBOX, LuaInspection, luaModuleName, LuaProfiles, modulePage, NAVIGATION, PERSON, PROPERTY, TIME_RANGE, WEBSITE,
 } from './luaProfiles';
+import { reachableModules } from './moduleAudit';
 
 export type MappingKind = 'safe' | 'conditional' | 'ambiguous';
 export type MappingSource = 'explicit' | 'generic' | 'person';
@@ -26,6 +27,9 @@ export type Conflict = {
   source: MappingSource;
 };
 
+type Unassigned = { property: string; sources: string[] };
+export type TemplateWithoutData = { title: string; unassigned: Unassigned[] };
+
 export type TemplateAnalysis = {
   title: string;
   currentMaps: number;
@@ -35,6 +39,7 @@ export type TemplateAnalysis = {
   conflicts: Conflict[];
   missingParam: DerivedMapping[];
   notDerived: { property: string; param: string }[];
+  unassigned: Unassigned[];
 };
 
 const PARAM_REF = /\{\{\{\s*([^|}<]+?)\s*(?:<includeonly>|\||\}\}\})/;
@@ -45,7 +50,30 @@ const WIKIDATA_ARG = /^(.+?)-ויקינתונים(-מרובה|-פשוט|-גוב�
 const PROPERTY_LIST = /^P\d+(?:\s*[,/]\s*P\d+)*$/;
 const DATE_PROPERTIES = /^P\d+(?:\s*,\s*P\d+)*$/;
 const CONDITIONAL_INVOKE = /^{{\s*#(?:תנאי|שווה|בחר|if|ifeq|switch):/i;
+const WIKIDATA_TEMPLATE = /^{{\s*(ויקינתונים(?: ללא קישור)?)\s*\|/;
+const PROPERTY_FUNCTION = /^{{\s*#property:\s*(P\d+)\s*(?=[|}])/i;
 const IMAGE_CONDITION = /^\{\{\s*(#תנאי|#if):/;
+
+function templateCalls(wikitext: string) {
+  const parsed = parseTransclusion(wikitext);
+  const calls = parsed.structures.filter(({ type }) => type === 'template').map(({ start, end }) => ({
+    start, end, text: parsed.sourceText.slice(start, end),
+  }));
+  return { ...parsed, calls };
+}
+
+export function invokedModules(wikitext: string): string[] {
+  return [...new Set(templateCalls(wikitext).calls.flatMap(({ text }) => {
+    const match = INVOKE.exec(text);
+    const module = luaModuleName(match?.[2] ?? '');
+    return module ? [module] : [];
+  }))];
+}
+
+function wrapperArgs(text: string) {
+  const wrapper = WIKIDATA_TEMPLATE.exec(text);
+  return wrapper ? getTemplateArrayData(`{{${wrapper[1]}${text.slice(wrapper[0].length - 1)}`, wrapper[1]) : [];
+}
 
 function explicitProperties(arg: string, value: string): string[] {
   if (PROPERTY_LIST.test(value)) return value.split(/\s*[,/]\s*/);
@@ -86,6 +114,49 @@ const KIND_RANK: Record<MappingKind, number> = { safe: 0, conditional: 1, ambigu
 const SOURCE_RANK: Record<MappingSource, number> = { explicit: 0, person: 1, generic: 2 };
 const propertyNumber = (property: string) => Number(property.slice(1));
 
+function unassignedProperties(
+  wikitext: string,
+  derived: ReadonlySet<string>,
+  profiles: LuaProfiles,
+  modules: ReadonlyMap<string, LuaInspection>,
+) {
+  const sources = new Map<string, Set<string>>();
+  const add = (property: string, source: string) => {
+    if (PROPERTY.test(property) && !derived.has(property)) {
+      if (!sources.has(property)) sources.set(property, new Set());
+      sources.get(property)?.add(source);
+    }
+  };
+  const known = new Map<string, string[]>([
+    [INFOBOX, [...profiles.nativeName.properties, profiles.imageProperty, profiles.coordinates.property]],
+    [PERSON, profiles.person.map(({ property }) => property)],
+    [TIME_RANGE, Object.values(profiles.dateDefaults)],
+  ]);
+  const roots = invokedModules(wikitext);
+  reachableModules(roots, modules).forEach((module) => {
+    modules.get(module)?.properties.forEach((property) => {
+      if (!known.get(module)?.includes(property)) add(property, module);
+    });
+  });
+  templateCalls(wikitext).calls.forEach(({ text }) => {
+    const rawProperty = PROPERTY_FUNCTION.exec(text)?.[1] ?? wrapperArgs(text)[0];
+    if (rawProperty) add(rawProperty, '');
+    const invoke = INVOKE.exec(text);
+    if (invoke) {
+      const module = luaModuleName(invoke[2]) ?? '';
+      const { arrayData = [], keyValueData: options = {} } = getTemplateData(text, invoke[1], '');
+      const [method, property] = arrayData;
+      if (module === 'Wikidata' && method === 'claim') add(property, module);
+      if (module === 'PropertyLink' && ['label', 'image', 'property'].includes(method)) add(property, module);
+      Object.entries(options).forEach(([key, value]) => {
+        if (WIKIDATA_ARG.test(key)) explicitProperties(key, value).forEach((id) => add(id, module));
+      });
+    }
+  });
+  return [...sources].sort(([left], [right]) => propertyNumber(left) - propertyNumber(right))
+    .map(([property, origins]) => ({ property, sources: [...origins].sort() }));
+}
+
 function resolveCandidates(candidates: DerivedMapping[]): DerivedMapping {
   const names = [...new Set(candidates.map(({ param }) => param))];
   const preferred = candidates.toSorted((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind]
@@ -101,8 +172,9 @@ export function deriveMappings(
   wikitext: string,
   templateDataParams: ReadonlyMap<string, string>,
   profiles: LuaProfiles,
+  modules: ReadonlyMap<string, LuaInspection> = new Map(),
 ): DerivedMapping[] {
-  const { sourceText, structures } = parseTransclusion(wikitext);
+  const { sourceText, structures, calls } = templateCalls(wikitext);
   const candidates: DerivedMapping[] = [];
   const add = (property: string, param: string, kind: MappingKind, source: MappingSource) => {
     candidates.push({
@@ -110,14 +182,24 @@ export function deriveMappings(
     });
   };
 
-  structures.filter(({ type }) => type === 'template').forEach(({ start, end }) => {
-    const text = sourceText.slice(start, end);
+  calls.forEach(({ start, end, text }) => {
     const invoke = INVOKE.exec(text);
     if (!invoke) return;
-    const module = invoke[2].trim().replaceAll('_', ' ');
-    if (!module.startsWith(INFOBOX) && module !== TIME_RANGE) return;
+    const module = luaModuleName(invoke[2]);
+    if (!module) return;
     const { keyValueData: args, arrayData: positional = [] } = getTemplateData(text, invoke[1], '');
     if (!args) return;
+
+    const inspection = modules.get(module);
+    if (module !== PERSON) {
+      inspection?.fields.forEach(({
+        property, params, plus, conditional,
+      }) => {
+        params.filter((param) => templateDataParams.has(param) && args[param] !== '-')
+          .forEach((param) => add(property, param, plus || conditional ? 'conditional' : 'safe', 'generic'));
+      });
+    }
+    if (!module.startsWith(INFOBOX) && module !== TIME_RANGE) return;
 
     if (module === TIME_RANGE) {
       if (args.qid !== '-') {
@@ -157,6 +239,11 @@ export function deriveMappings(
 
     const labels = labelToParam(args);
     for (const [key, value] of Object.entries(args)) {
+      if (/^מידע\d+$/.test(key)) {
+        const [property, override = ''] = wrapperArgs(value);
+        const field = DIRECT_PARAM_REF.exec(override)?.[1];
+        if (PROPERTY.test(property) && field) add(property, field, 'safe', 'explicit');
+      }
       const match = WIKIDATA_ARG.exec(key);
       if (match && !match[1].includes('-ויקינתונים')) {
         const [, base, modifier] = match;
@@ -191,10 +278,11 @@ export function deriveMappings(
       add(coordinateProperty, coordinates, 'safe', 'generic');
     }
 
-    if (module === PERSON) {
+    if (module === PERSON || inspection?.usesPersonDetails) {
       for (const { property, params, plus } of profiles.person) {
-        const kind = plus ? 'conditional' : 'safe';
-        params.filter((param) => args[param] !== '-').forEach((param) => add(property, param, kind, 'person'));
+        const kind = plus || module !== PERSON ? 'conditional' : 'safe';
+        params.filter((param) => args[param] !== '-' && (module === PERSON || templateDataParams.has(param)))
+          .forEach((param) => add(property, param, kind, 'person'));
       }
     }
   });
@@ -216,6 +304,7 @@ export function analyzeTemplate(
   wikitext: string,
   templateData: TemplateDataLike,
   profiles: LuaProfiles,
+  modules: ReadonlyMap<string, LuaInspection> = new Map(),
 ): TemplateAnalysis {
   const params = (templateData.params && typeof templateData.params === 'object'
     && !Array.isArray(templateData.params))
@@ -227,7 +316,7 @@ export function analyzeTemplate(
     ...Object.keys(params).map((name): [string, string] => [name, name]),
   ]);
   const current = templateData.maps?.wikidata ?? {};
-  const derived = deriveMappings(wikitext, paramNames, profiles);
+  const derived = deriveMappings(wikitext, paramNames, profiles, modules);
   const derivedProperties = new Set(derived.map(({ property }) => property));
 
   const analysis: TemplateAnalysis = {
@@ -238,6 +327,7 @@ export function analyzeTemplate(
     ambiguous: [],
     conflicts: [],
     missingParam: [],
+    unassigned: unassignedProperties(wikitext, derivedProperties, profiles, modules),
     notDerived: Object.entries(current)
       .filter(([property]) => !derivedProperties.has(property))
       .map(([property, param]) => ({ property, param })),
@@ -287,20 +377,29 @@ function countBy<T>(items: T[], key: (item: T) => string): [string, number][] {
 const mappingList = (mappings: DerivedMapping[]) => mappings
   .map(({ property, param }) => `${property}←${param}`).join(', ');
 
+const unassignedList = (entries: Unassigned[]) => entries.map(({ property, sources }) => (
+  `${property} (${sources.map((module) => (module ? `[[${modulePage(module)}]]` : 'קוד התבנית')).join(', ')})`
+)).join('; ');
+
 export function formatReport(
   results: TemplateAnalysis[],
-  withoutTemplateData: string[],
+  withoutTemplateData: TemplateWithoutData[],
   date: string,
+  unavailableModules: string[] = [],
 ): string {
-  const total = (field: 'additions' | 'conditional' | 'ambiguous' | 'conflicts' | 'missingParam' | 'notDerived') => results.reduce((sum, result) => sum + result[field].length, 0);
-  const templatesWith = (field: 'additions' | 'conditional' | 'ambiguous' | 'conflicts' | 'missingParam' | 'notDerived') => results.filter((result) => result[field].length > 0).length;
+  const total = (field: 'additions' | 'conditional' | 'ambiguous' | 'conflicts' | 'missingParam' | 'notDerived' | 'unassigned') => results.reduce((sum, result) => sum + result[field].length, 0);
+  const templatesWith = (field: 'additions' | 'conditional' | 'ambiguous' | 'conflicts' | 'missingParam' | 'notDerived' | 'unassigned') => results.filter((result) => result[field].length > 0).length;
+  const withoutDataWithUnassigned = withoutTemplateData.filter(({ unassigned }) => unassigned.length);
+  const unassignedTotal = total('unassigned') + withoutDataWithUnassigned.reduce((sum, row) => sum + row.unassigned.length, 0);
+  const unassignedTemplates = templatesWith('unassigned') + withoutDataWithUnassigned.length;
   const firstMaps = results.filter((result) => result.currentMaps === 0);
   const lines: string[] = [
     `הדוח נוצר ב־${date} במצב דוח בלבד. לא בוצעו עריכות בתבניות.`,
     '',
     'מיפויים נגזרו מפרמטרי <code>-ויקינתונים</code> מפורשים בתבנית '
     + '(כולל invoke מקונן של טווח זמנים ודפוס <code><nowiki>{{{פרמטר|{{#property:P}}}}</nowiki></code>), '
-    + 'ומקוד המקור העדכני של היחידות תבנית מידע, אישיות, אתר, טווח זמנים וטבלת ניווט. '
+    + 'ומקוד המקור העדכני של יחידות Lua שהתבניות מפעילות ושל היחידות שהן מייבאות. '
+    + 'מאפיינים שנמצאו בקוד בלי שיוך לשדה מופיעים בדוח לעיון. הם עשויים להשתתף בבדיקות או להישלף רק בחלק מהמקרים. '
     + 'מיפויים מותנים ודו־משמעיים אינם מוצעים כהוספה. '
     + 'מיפויים קיימים שלא נגזרו אינם בהכרח מיושנים: חלקם מגיעים ממודולים אחרים '
     + '(למשל מפה) או נוספו ידנית, ולכן אינם מוצעים למחיקה.',
@@ -317,6 +416,7 @@ export function formatReport(
     `* מאפיינים עם כמה יעדים אפשריים: ${total('ambiguous')} ב־${templatesWith('ambiguous')} תבניות`,
     `* קונפליקטים עם maps קיים: ${total('conflicts')} ב־${templatesWith('conflicts')} תבניות`,
     `* פרמטר יעד חסר ב־TemplateData: ${total('missingParam')} ב־${templatesWith('missingParam')} תבניות`,
+    `* מאפיינים ללא שיוך לשדה: ${unassignedTotal} ב־${unassignedTemplates} תבניות`,
     `* מיפויים קיימים שלא נגזרו מהמקורות: ${total('notDerived')} ב־${templatesWith('notDerived')} תבניות`,
     '',
     '== התוספות הנפוצות ביותר ==',
@@ -336,21 +436,32 @@ export function formatReport(
     ...results.flatMap((result) => result.conflicts.map((conflict) => `* [[${result.title}]]: ${conflict.property} ממופה כיום ל־${conflict.current}, הנגזר הוא ${conflict.derived} (${conflict.source})`)),
   ];
 
+  if (unavailableModules.length) {
+    lines.push(
+      '',
+      '== יחידות שמקורן לא נותח ==',
+      '',
+      ...unavailableModules.map((module) => `* [[${modulePage(module)}]]`),
+    );
+  }
+
   if (withoutTemplateData.length) {
     lines.push(
       '',
       '== תבניות בלי TemplateData ==',
       '',
-      'התבניות הבאות נמצאו בהיקף הסריקה אך אין להן TemplateData, ולכן לא נותחו:',
+      'לתבניות הבאות חסר TemplateData. הדיווח עליהן כולל מאפיינים שנמצאו בלי שיוך לשדה.',
       '',
-      ...withoutTemplateData.map((title) => `* [[${title}]]`),
+      ...withoutTemplateData.map(({ title, unassigned }) => (
+        `* [[${title}]]${unassigned.length ? ` · מאפיינים ללא שיוך לשדה: ${unassignedList(unassigned)}` : ''}`
+      )),
     );
   }
 
   lines.push('', '== פירוט לפי תבנית ==', '');
   const detailed = [...results]
     .filter((result) => result.additions.length || result.conditional.length
-      || result.ambiguous.length || result.missingParam.length || result.notDerived.length)
+      || result.ambiguous.length || result.missingParam.length || result.notDerived.length || result.unassigned.length)
     .sort((a, b) => b.additions.length - a.additions.length
       || a.title.localeCompare(b.title, 'he'));
   for (const result of detailed) {
@@ -359,6 +470,7 @@ export function formatReport(
     if (result.conditional.length) lines.push(`* מותנים: ${mappingList(result.conditional)}`);
     if (result.ambiguous.length) lines.push(`* דו־משמעיים: ${mappingList(result.ambiguous)}`);
     if (result.missingParam.length) lines.push(`* פרמטר חסר: ${mappingList(result.missingParam)}`);
+    if (result.unassigned.length) lines.push(`* מאפיינים ללא שיוך לשדה: ${unassignedList(result.unassigned)}`);
     if (result.notDerived.length) {
       lines.push(`* לא נגזרו: ${result.notDerived.map(({ property, param }) => `${property}←${param}`).join(', ')}`);
     }

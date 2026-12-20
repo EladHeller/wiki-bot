@@ -11,7 +11,7 @@ export const TIME_RANGE = 'טווח זמנים';
 export const modulePage = (module: string) => `יחידה:${module}`;
 export const LUA_MODULE_PAGES = [INFOBOX, PERSON, WEBSITE, NAVIGATION, TIME_RANGE].map(modulePage);
 
-const PROPERTY = /^P\d+$/;
+export const PROPERTY = /^P\d+$/;
 
 type FieldMapping = { property: string; params: string[]; plus?: boolean };
 type NavigationField = { position: number; propertyArg: string; property: string; seriesArg: string };
@@ -64,11 +64,11 @@ function required<T>(value: T | undefined, context: string): T {
   return value;
 }
 
-function readLua(sources: Record<string, string>, module: string) {
+function readLua(sources: Record<string, string>, module: string, luaVersion: '5.1' | '5.2' = '5.1') {
   const title = modulePage(module);
   const content = required(sources[title], title);
   const tree = entries(lua.parse(Buffer.from(content).toString('latin1'), {
-    luaVersion: '5.1', encodingMode: 'pseudo-latin1', comments: false,
+    luaVersion, encodingMode: 'pseudo-latin1', comments: false,
   }));
   const calls = tree.filter((entry): entry is CallEntry => (
     entry.node.type === 'CallExpression' || entry.node.type === 'TableCallExpression'
@@ -98,6 +98,24 @@ function readLua(sources: Record<string, string>, module: string) {
 
 type Program = ReturnType<typeof readLua>;
 
+function simpleFieldCall(call: LuaCall): FieldMapping[] {
+  const callee = name(call.base);
+  if (callee === 'useArgsOrWikidata' || callee === 'useArgsOrWikidataWithTimeRange') {
+    const [,, properties, parameters, options] = args(call).slice(callee.endsWith('WithTimeRange') ? 3 : 2);
+    const params = parameters?.type === 'TableConstructorExpression'
+      ? parameters.fields.map(({ value }) => string(value)) : [string(parameters)];
+    const plus = fields(options).blockedByPlus;
+    return properties?.type === 'TableConstructorExpression'
+      ? properties.fields.map(({ value }) => ({ property: property(value), params, plus: plus?.type === 'BooleanLiteral' && plus.value }))
+      : [];
+  }
+  if (callee === 'fillWikidataParam') {
+    const [, parameter, prop] = args(call);
+    return [{ property: property(prop), params: [string(parameter)], plus: false }];
+  }
+  return [];
+}
+
 function fieldMappings(program: Program, websiteProperty: string): FieldMapping[] {
   const result: FieldMapping[] = [];
   const add = (id: string, params: string[], plus = false) => {
@@ -106,19 +124,7 @@ function fieldMappings(program: Program, websiteProperty: string): FieldMapping[
   program.calls.forEach((entry) => {
     const call = entry.node;
     const callee = name(call.base);
-    if (callee === 'useArgsOrWikidata' || callee === 'useArgsOrWikidataWithTimeRange') {
-      const [,, properties, parameters, options] = args(call).slice(callee.endsWith('WithTimeRange') ? 3 : 2);
-      const targets = parameters?.type === 'TableConstructorExpression'
-        ? parameters.fields.map(({ value }) => string(value)) : [string(parameters)];
-      const plus = fields(options).blockedByPlus;
-      if (properties?.type === 'TableConstructorExpression') {
-        properties.fields.forEach(({ value }) => add(property(value), targets, plus?.type === 'BooleanLiteral' && plus.value));
-      }
-    }
-    if (callee === 'fillWikidataParam') {
-      const [, parameter, prop] = args(call);
-      add(property(prop), [string(parameter)]);
-    }
+    simpleFieldCall(call).forEach(({ property: id, params, plus }) => add(id, params, plus));
     if (callee === 'addLifeEvent') {
       const config = fields(args(call)[2]);
       add(property(config.placeProperty), [string(config.placeParam)]);
@@ -219,5 +225,83 @@ export function deriveLuaProfiles(sources: Record<string, string>): LuaProfiles 
     dateDefaults: Object.fromEntries(dates.map(({ arg, property: prop }) => [arg.slice(0, -suffix.length), prop])),
     websiteProperty,
     navigation,
+  };
+}
+
+export type LuaInspection = {
+  dependencies: string[];
+  properties: string[];
+  fields: (FieldMapping & { conditional: boolean })[];
+  usesPersonDetails: boolean;
+};
+
+export function luaModuleName(raw: string): string | undefined {
+  const title = raw.trim().replace(/[_\s]+/g, ' ');
+  if (!title || /[{}[\]|<>#]/.test(title)) return undefined;
+  return title.charAt(0).toUpperCase() + title.slice(1);
+}
+
+const FETCH_PROPERTY_ARG = new Map([
+  ['getBestStatements', 1], ['getAllStatements', 1],
+  ['getPropertyByOptions', 0], ['getItem', 0], ['getImageLink', 0], ['WikidataSimpleFill', 2],
+]);
+
+const PROPERTY_LINK_FORMATTERS = new Set(['formatQuantity', 'formatEntity', 'getFemaleLabelForEntityId']);
+
+function readModule(source: string, module: string) {
+  const sources = { [modulePage(module)]: source };
+  try {
+    return readLua(sources, module);
+  } catch {
+    return readLua(sources, module, '5.2');
+  }
+}
+
+export function inspectLuaModule(source: string, module: string): LuaInspection {
+  const program = readModule(source, module);
+  const dependencies = program.tree.flatMap(({ node }) => {
+    if (node.type !== 'StringCallExpression' && node.type !== 'CallExpression') return [];
+    if (!['require', 'loadData'].includes(name(node.base))) return [];
+    const title = string(node.type === 'StringCallExpression' ? node.argument : node.arguments[0]);
+    const prefix = /^(?:Module|יחידה):/i.exec(title);
+    if (!prefix) return [];
+    const dependency = luaModuleName(title.slice(prefix[0].length));
+    return dependency ? [dependency] : [];
+  });
+  const declared = new Set(program.tree.flatMap(({ node }) => (
+    node.type === 'FunctionDeclaration' ? [name(node.identifier)] : []
+  )));
+  const fieldsFound = program.calls.flatMap((entry) => {
+    if (!declared.has(name(entry.node.base))) return [];
+    const conditional = entry.parents.some(({ type }) => (
+      type === 'IfClause' || type === 'ElseifClause' || type === 'ElseClause'
+    ));
+    return simpleFieldCall(entry.node).flatMap((mapping) => (
+      mapping.property && mapping.params.length && mapping.params.every(Boolean)
+        ? [{ ...mapping, conditional }]
+        : []
+    ));
+  });
+  const properties = program.calls.flatMap((entry) => {
+    if (module === 'PropertyLink' && PROPERTY_LINK_FORMATTERS.has(program.functionName(entry))) return [];
+    const callee = name(entry.node.base);
+    const position = FETCH_PROPERTY_ARG.get(callee);
+    if (position === undefined) return simpleFieldCall(entry.node).map(({ property: id }) => id).filter(Boolean);
+    const expr = args(entry.node)[position];
+    const id = property(expr?.type === 'Identifier' ? program.local(expr.name, entry) : expr);
+    return id ? [id] : [];
+  });
+  const usesPersonDetails = program.calls.some((entry) => {
+    const { base } = entry.node;
+    if (base.type !== 'MemberExpression' || base.identifier.name !== 'addPersonDetails') return false;
+    const imported = program.local(name(base.base), entry);
+    return imported?.type === 'CallExpression' && name(imported.base) === 'require'
+      && string(imported.arguments[0]) === `Module:${PERSON}`;
+  });
+  return {
+    dependencies: [...new Set(dependencies)],
+    fields: fieldsFound,
+    properties: [...new Set(properties)],
+    usesPersonDetails,
   };
 }
