@@ -50,6 +50,9 @@ export function parseWikiStructures(text: string, startIndex?: number, title?: s
     } else if (text.substring(i, i + 4) === '<!--') {
       stack.push({ type: 'comment', start: i });
       i += 4;
+    } else if (text.startsWith('{{{!}}', i)) {
+      // A table opener uses a literal brace followed by the pipe magic word.
+      i += 1;
     } else if (text.substring(i, i + 3) === '{{{') {
       stack.push({ type: 'parameter', start: i });
       i += 3;
@@ -67,13 +70,12 @@ export function parseWikiStructures(text: string, startIndex?: number, title?: s
       stack.push({ type: 'link', start: i });
       i += 1;
     } else if (text[i] === '}') {
-      // For closing braces, check what's on the stack to determine how many to consume
-      // Priority: }}} for parameter, }} for template, } for single brace
+      // Close nested parameters and templates in stack order when both can close.
       let matched = false;
 
       if (text.substring(i, i + 3) === '}}}') {
         const lastParam = findLastInStack(stack, 'parameter');
-        if (lastParam !== -1) {
+        if (lastParam > findLastInStack(stack, 'template')) {
           const item = stack.splice(lastParam, 1)[0];
           structures.push({ type: 'parameter', start: item.start, end: i + 3 });
           i += 3;

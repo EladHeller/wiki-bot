@@ -21,8 +21,8 @@ jest.unstable_mockModule('../decorators/shabathProtector', () => ({
 }));
 const { buildReport, main } = await import('../maintenance/templateDataMaps');
 
-const params = (...names: string[]) => new Set(names);
-const byProperty = (wikitext: string, names: Set<string>) => Object.fromEntries(
+const params = (...names: string[]) => new Map(names.map((name) => [name, name]));
+const byProperty = (wikitext: string, names: Map<string, string>) => Object.fromEntries(
   deriveMappings(wikitext, names).map((mapping) => [mapping.property, mapping]),
 );
 
@@ -113,6 +113,43 @@ describe('explicit -ויקינתונים parameters', () => {
     expect(derived.P730.param).toBe('הוצאה משירות');
   });
 
+  it('keeps all date properties on their own invoke and skips disabled fetching', () => {
+    const wikitext = [
+      '{{#invoke:תבנית מידע|מידע',
+      '|מידע10={{#invoke:טווח זמנים|טווח זמנים|תאריך התחלה={{{תאריך השקה|}}}',
+      `|הווה=${'א'.repeat(650)}|תאריך התחלה-ויקינתונים=P729, P571}}`,
+      '|מידע20={{#invoke:טווח זמנים|טווח זמנים|תאריך סיום={{{תאריך סיום|}}}}}',
+      '|מידע30={{#invoke:טווח זמנים|טווח זמנים|תאריך התחלה={{{התחלת כהונה|}}}|qid=-}}',
+      '|מידע40={{#invoke:טווח זמנים|טווח זמנים|תאריך התחלה={{{תחילת שימוש|}}}',
+      '|תאריך התחלה-ויקינתונים=ערך לא מוכר}}',
+      '}}',
+    ].join('\n');
+    const derived = byProperty(wikitext, params('תאריך השקה', 'תאריך סיום', 'התחלת כהונה', 'תחילת שימוש'));
+
+    expect(derived.P729.param).toBe('תאריך השקה');
+    expect(derived.P571.param).toBe('תאריך השקה');
+    expect(derived.P582.param).toBe('תאריך סיום');
+    expect(derived).not.toHaveProperty('P580');
+  });
+
+  it('ignores examples in documentation, comments and nowiki', () => {
+    const wikitext = [
+      '<noinclude>{{#invoke:תבנית מידע|מידע|בירה-ויקינתונים=P36}}</noinclude>',
+      '{{#invoke:תבנית מידע|מידע',
+      '<!--|שפה-ויקינתונים=P37-->',
+      '|מידע12=<nowiki>{{{מוטת כנפיים|{{#property:P2050}}}}}</nowiki>',
+      '|מידע13={{דוגמה|מדינה-ויקינתונים=P17}}',
+      '}}',
+      '{{#invoke:דוגמה|מידע|בירה-ויקינתונים=P36}}',
+    ].join('\n');
+    const derived = byProperty(wikitext, params('בירה', 'שפה', 'מוטת כנפיים', 'מדינה'));
+
+    expect(derived).not.toHaveProperty('P36');
+    expect(derived).not.toHaveProperty('P37');
+    expect(derived).not.toHaveProperty('P2050');
+    expect(derived).not.toHaveProperty('P17');
+  });
+
   it('derives the {{{param|{{#property:P}}}} fallback', () => {
     const wikitext = '{{#invoke:תבנית מידע|מידע|\n|מידע160={{{מוטת כנפיים|{{#property:P2050}}}}}\n}}';
 
@@ -148,6 +185,36 @@ describe('generic infobox profile', () => {
     expect('P1705' in derived).toBe(false);
   });
 
+  it('uses the configured image property for a slot such as מפה', () => {
+    const wikitext = '{{#invoke:תבנית מידע|מידע|תמונה={{{מפה|}}}|תמונה-ויקינתונים=P242}}';
+    const derived = byProperty(wikitext, params('תמונה', 'מפה'));
+
+    expect(derived.P242.param).toBe('מפה');
+    expect(derived).not.toHaveProperty('P18');
+  });
+
+  it('recognizes literal properties in a conditional image configuration', () => {
+    const wikitext = '{{#invoke:תבנית מידע|מידע|תמונה-ויקינתונים={{#תנאי:{{ויקינתונים|P2910}}|P2910|P18}}}}';
+    const derived = byProperty(wikitext, params('תמונה'));
+
+    expect(derived.P2910).toMatchObject({ param: 'תמונה', source: 'explicit' });
+    expect(derived.P18).toMatchObject({ param: 'תמונה', source: 'explicit' });
+  });
+
+  it.each(['תמונה', 'כותרת תבנית'])('respects an explicit dash in %s', (field) => {
+    const derived = byProperty(`{{#invoke:תבנית מידע|מידע|${field}=-}}`, params('תמונה'));
+
+    expect(derived).not.toHaveProperty('P18');
+  });
+
+  it('skips explicit properties for image slots turned off with a dash', () => {
+    const wikitext = '{{#invoke:תבנית מידע|מידע|תמונה=-|תמונה-ויקינתונים=P18|תמונה ימין=-|תמונה ימין-ויקינתונים=P154}}';
+    const derived = byProperty(wikitext, params('תמונה', 'תמונה ימין'));
+
+    expect(derived).not.toHaveProperty('P18');
+    expect(derived).not.toHaveProperty('P154');
+  });
+
   it('skips the generic profile for subtemplates', () => {
     const wikitext = '{{#invoke:תבנית מידע|מידע|\n|תת-תבנית=כן\n|תמונה=\n}}';
     const derived = byProperty(wikitext, params('תמונה', 'שם בשפת המקור'));
@@ -158,8 +225,10 @@ describe('generic infobox profile', () => {
 
   it('adds coordinates only when the parameter is wired in the invocation', () => {
     const withRow = '{{#invoke:תבנית מידע|מידע|\n|קואורדינטות={{{קואורדינטות|}}}\n}}';
+    const withLabel = '{{#invoke:תבנית מידע|מידע|תווית-מידע45=קואורדינטות}}';
 
     expect(byProperty(withRow, params('קואורדינטות')).P625.param).toBe('קואורדינטות');
+    expect(byProperty(withLabel, params('קואורדינטות')).P625.param).toBe('קואורדינטות');
     expect('P625' in byProperty(base, params('קואורדינטות'))).toBe(false);
   });
 });
@@ -175,6 +244,13 @@ describe('personality profile', () => {
     expect(derived.P108.kind).toBe('conditional');
     expect(derived.P26.kind).toBe('ambiguous');
     expect(derived.P451.kind).toBe('ambiguous');
+  });
+
+  it('derives both dates of the period of activity', () => {
+    const derived = byProperty(wikitext, params('התחלת פעילות', 'סיום פעילות'));
+
+    expect(derived.P2031.param).toBe('התחלת פעילות');
+    expect(derived.P2032.param).toBe('סיום פעילות');
   });
 
   it('skips fields disabled with - in the invocation', () => {
@@ -204,15 +280,34 @@ describe('analyzeTemplate', () => {
     expect(analysis.notDerived).toStrictEqual([{ property: 'P999', param: 'ידני' }]);
   });
 
-  it('accepts aliases as target parameters', () => {
+  it('normalizes aliases to canonical names before comparison and export', () => {
     const wikitext = '{{#invoke:תבנית מידע|מידע|\n|מדינה-ויקינתונים=P17\n}}';
     const analysis = analyzeTemplate('תבנית:דוגמה', wikitext, {
       params: { ארץ: { aliases: ['מדינה'] } },
-      maps: { wikidata: {} },
     });
 
-    expect(analysis.additions.map(({ property }) => property)).toContain('P17');
+    expect(analysis.additions).toContainEqual({
+      property: 'P17', param: 'ארץ', kind: 'safe', source: 'explicit',
+    });
     expect(analysis.missingParam.map(({ property }) => property)).not.toContain('P17');
+    expect(analyzeTemplate('תבנית:דוגמה', wikitext, {
+      params: { ארץ: { aliases: ['מדינה'] } },
+      maps: { wikidata: { P17: 'ארץ' } },
+    }).conflicts).toStrictEqual([]);
+  });
+
+  it('shows both targets of a property even when one of them is already mapped', () => {
+    const wikitext = '{{#invoke:תבנית מידע|מידע|תאריך שיגור-ויקינתונים=P619|טיסה ראשונה-ויקינתונים-מרובה=P606/P619}}';
+    const analysis = analyzeTemplate('תבנית:חללית', wikitext, {
+      params: { 'תאריך שיגור': {}, 'טיסה ראשונה': {} },
+      maps: { wikidata: { P619: 'תאריך שיגור' } },
+    });
+
+    expect(analysis.ambiguous).toContainEqual({
+      property: 'P619', param: 'תאריך שיגור / טיסה ראשונה', kind: 'ambiguous', source: 'explicit',
+    });
+    expect(analysis.conflicts).toStrictEqual([]);
+    expect(analysis.additions.map(({ property }) => property)).toStrictEqual(['P606']);
   });
 });
 
@@ -291,7 +386,7 @@ describe('תבנית:מדען fixture', () => {
     expect(analysis.conditional.map(({ property }) => property)).toStrictEqual(['P106', 'P108']);
     expect(analysis.ambiguous.map(({ property }) => property)).toStrictEqual(['P26', 'P451']);
     expect(analysis.conflicts).toHaveLength(0);
-    expect(analysis.missingParam).toHaveLength(0);
+    expect(analysis.missingParam.map(({ property }) => property)).toStrictEqual(['P2031', 'P2032']);
     expect(analysis.notDerived).toHaveLength(0);
   });
 });
@@ -313,6 +408,7 @@ describe('scope and report', () => {
     const report = formatReport([analysis], ['תבנית:בלי נתונים'], '2026-12-17');
 
     expect(report).toContain('לא בוצעו עריכות בתבניות');
+    expect(report).toContain('<code><nowiki>{{{פרמטר|{{#property:P}}}}</nowiki></code>');
     expect(report).toContain('[[תבנית:דוגמה]]');
     expect(report).toContain('P17←מדינה');
     expect(report).toContain('[[תבנית:בלי נתונים]]');
@@ -360,7 +456,7 @@ describe('derivation edge cases', () => {
     expect(derived.P580.param).toBe('תאריך התחלה');
   });
 
-  it('prefers explicit and safe mappings over base and conditional ones', () => {
+  it('prefers an explicit safe mapping when two sources use the same target', () => {
     const wikitext = [
       '{{#invoke:תבנית מידע/אישיות|מידע|',
       '|תמונה-ויקינתונים=P154',
@@ -389,6 +485,7 @@ describe('derivation edge cases', () => {
     ].join('\n');
     const derived = byProperty(wikitext, params('התחלה', 'אתר רשמי'));
 
+    expect(derived.P580.param).toBe('התחלה');
     expect('P582' in derived).toBe(false);
     expect(derived.P856.param).toBe('אתר רשמי');
     expect('P856' in byProperty(wikitext, params())).toBe(false);
@@ -524,6 +621,7 @@ describe('report formatting branches', () => {
 
   it('derives nothing without an infobox invoke and keeps explicit image mappings', () => {
     expect(deriveMappings('טקסט חופשי', params('מדינה'))).toStrictEqual([]);
+    expect(deriveMappings('{{#invoke:תבנית מידע}}', params('תמונה'))).toStrictEqual([]);
 
     const wikitext = '{{#invoke:תבנית מידע|מידע|\n|תמונה-ויקינתונים=P18\n}}';
 

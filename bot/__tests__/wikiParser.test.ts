@@ -23,6 +23,28 @@ describe('parseWikiStructures', () => {
     expect(structures[0].type).toBe('template');
   });
 
+  it('closes a template inside a parameter default before closing the parameter', () => {
+    const text = '{{{field|{{fallback}}}}}';
+    const structures = parseWikiStructures(text);
+
+    expect(structures).toStrictEqual([
+      { type: 'parameter', start: 0, end: text.length },
+      { type: 'template', start: 9, end: text.length - 3 },
+    ]);
+  });
+
+  it('parses the pipe magic word in a wiki table opener inside a template', () => {
+    const text = '{{wrapper|table={{{!}}\n{{!}}cell\n{{!}}}|other=value}}';
+    const structures = parseWikiStructures(text);
+
+    expect(structures).toStrictEqual([
+      { type: 'template', start: 0, end: text.length },
+      ...Array.from(text.matchAll(/\{\{!\}\}/g), ({ index, 0: magicWord }) => ({
+        type: 'template', start: index, end: index + magicWord.length,
+      })),
+    ]);
+  });
+
   it.each([
     ['nowiki', '<nowiki>', '</nowiki>'],
     ['comment', '<!--', '-->'],
