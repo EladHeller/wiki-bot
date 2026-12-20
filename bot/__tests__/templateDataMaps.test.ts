@@ -2,8 +2,11 @@ import {
   describe, expect, it, jest,
 } from '@jest/globals';
 import {
-  analyzeTemplate, deriveMappings, formatReport, mergeScopeTitles,
+  analyzeTemplate as analyze, deriveMappings as derive, formatReport, mergeScopeTitles,
+  TemplateDataLike,
 } from '../maintenance/templateDataMaps/core';
+import { deriveLuaProfiles } from '../maintenance/templateDataMaps/luaProfiles';
+import luaSources from './fixtures/templateDataMapsLua.json' with { type: 'json' };
 import type { IWikiApi } from '../wiki/WikiApi';
 
 const wikiApi = {
@@ -21,6 +24,11 @@ jest.unstable_mockModule('../decorators/shabathProtector', () => ({
 }));
 const { buildReport, main } = await import('../maintenance/templateDataMaps');
 
+const profiles = deriveLuaProfiles(luaSources);
+const deriveMappings = (source: string, names: Map<string, string>) => derive(source, names, profiles);
+const analyzeTemplate = (title: string, source: string, data: TemplateDataLike) => (
+  analyze(title, source, data, profiles)
+);
 const params = (...names: string[]) => new Map(names.map((name) => [name, name]));
 const byProperty = (wikitext: string, names: Map<string, string>) => Object.fromEntries(
   deriveMappings(wikitext, names).map((mapping) => [mapping.property, mapping]),
@@ -416,7 +424,7 @@ describe('scope and report', () => {
       '{{#invoke:תבנית מידע|מידע|\n|מדינה-ויקינתונים=P17\n}}',
       { params: { מדינה: {} }, maps: { wikidata: {} } },
     );
-    const report = formatReport([analysis], ['תבנית:בלי נתונים'], '2026-12-17');
+    const report = formatReport([analysis], [{ title: 'תבנית:בלי נתונים', unassigned: [] }], '2026-12-17');
 
     expect(report).toContain('לא בוצעו עריכות בתבניות');
     expect(report).toContain('<code><nowiki>{{{פרמטר|{{#property:P}}}}</nowiki></code>');
@@ -438,6 +446,7 @@ describe('scope and report', () => {
         'תבנית:בלי נתונים': { title: 'תבנית:בלי נתונים' },
       }),
       pagesContent: async () => ({
+        ...luaSources,
         'תבנית:מדען': '{{#invoke:תבנית מידע/אישיות|מידע|}}',
         'תבנית:בלי נתונים': '',
       }),
@@ -543,6 +552,7 @@ describe('main handler', () => {
       'תבנית:מדען': { title: 'תבנית:מדען', params: { מדינה: {} }, maps: { wikidata: {} } },
     });
     wikiApi.pagesContent.mockResolvedValue({
+      ...luaSources,
       'תבנית:מדען': '{{#invoke:תבנית מידע/אישיות|מידע|}}',
     });
     wikiApi.getPage.mockReset();
@@ -603,6 +613,7 @@ describe('report formatting branches', () => {
     conflicts: [],
     missingParam: [],
     notDerived: [],
+    unassigned: [],
   };
   const mapping = {
     property: 'P17', param: 'מדינה', kind: 'safe' as const, source: 'explicit' as const,
@@ -639,6 +650,20 @@ describe('report formatting branches', () => {
     expect(byProperty(wikitext, params('תמונה')).P18.source).toBe('explicit');
   });
 
+  it('reports an unassigned property even without TemplateData', async () => {
+    const title = 'תבנית:בלי נתונים';
+    const api = {
+      categroyTitles: async function* category() { yield [{ title }]; },
+      searchPages: async function* search() { yield []; },
+      templateData: async () => ({}),
+      pagesContent: async () => ({ ...luaSources, [title]: '{{#property:P54}}' }),
+    };
+    const result = await buildReport(api as never, '2026-12-20');
+
+    expect(result.withoutTemplateData).toBe(1);
+    expect(result.report).toContain('מאפיינים ללא שיוך לשדה: P54 (קוד התבנית)');
+  });
+
   it('tolerates missing page content in buildReport', async () => {
     const api = {
       categroyTitles: async function* category() { yield [{ title: 'תבנית:מדען' }]; },
@@ -646,7 +671,7 @@ describe('report formatting branches', () => {
       templateData: async () => ({
         'תבנית:מדען': { title: 'תבנית:מדען', params: {}, maps: { wikidata: {} } },
       }),
-      pagesContent: async () => ({}),
+      pagesContent: async () => luaSources,
     };
     const result = await buildReport(api as never, '2026-12-17');
 
