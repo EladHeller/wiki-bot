@@ -14,23 +14,24 @@ in the report, not created.
 
 ## Derivation
 
-Mappings are derived from the template wikitext, not from documentation lists, which lag behind
-the code:
+Each run reads the template wikitext and the current source of the shared Lua modules in the
+same batch reader. The bot parses the Lua as syntax and derives mappings through the recognized
+calls and argument bindings. Module source is never executed by the bot.
 
 - Explicit `-ויקינתונים`, `-ויקינתונים-מרובה`, `-ויקינתונים-פשוט` and `-ויקינתונים-גובר`
-  invocation parameters and the `{{{param|{{#property:P}}}}` fallback pattern.
-- For טווח זמנים, the user parameter and its list of properties come from the same invocation.
-  The unit defaults to P580 and P582 for the start and end dates when no properties are specified.
-- The generic infobox base profile: P18 to תמונה when automatic fetching is enabled and no
-  explicit image property is configured,
-  P1705/P1476/P1559 to שם בשפת המקור (unless a custom title or subtemplate is used), and P625 to
-  קואורדינטות.
-- The personality profile for תבנית מידע/אישיות, including P2031 and P2032 for the activity dates.
-- P856 to אתר אינטרנט for תבנית מידע/אתר.
+  invocation parameters and the `{{{param|{{#property:P}}}}` fallback come from template wikitext.
+- The generic infobox, personality, and official website profiles come from their Lua source.
+  This includes the image fallback, native-name priority, life events, and activity dates.
+- For טווח זמנים, explicitly configured properties and target fields come from the same
+  invocation. The defaults come from the Lua module.
+- For טבלת ניווט, the Lua associates each positional argument with a property default.
+  The invocation may override those defaults. When a series argument is present, the preceding
+  and following values are qualifiers of the series statement and are excluded from direct maps.
 
-Image slots (תמונה ימין/שמאל) resolve to the referenced user parameter, such as סמל or דגל, and
-row labels resolve to parameter names through תווית-מידעN/מידע-פרמטריN pairs. Parameter aliases
-are converted to their canonical TemplateData names before comparing or proposing mappings.
+Image slots and row labels resolve to the referenced user parameter where possible. Parameter
+aliases are converted to their canonical TemplateData names before comparing or proposing mappings.
+The Lua extraction is specific to the supported module call patterns. A missing or unparsable
+required module aborts the run before publishing the report.
 
 ## Classification
 
@@ -38,7 +39,8 @@ The report separates safe additions from cases that need a human decision:
 
 - Conditional mappings fetched only when the parameter is `+` (for example עיסוק and מעסיק in the
   personality profile, or `-ויקינתונים-מפורש`) are not proposed as additions, because a wizard
-  placeholder would imply fetching when empty.
+  placeholder would imply fetching when empty. Navigation inside a conditional parser-function
+  branch is likewise reported as conditional.
 - Properties that feed multiple parameters, such as P26 and P451 for בן זוג/בת זוג, are reported
   as ambiguous, including when an existing mapping uses one of the targets.
 - Conflicts with existing `maps`, and target parameters missing from TemplateData, are reported.

@@ -1,5 +1,8 @@
 import { findStructureAtIndex, parseTransclusion } from '../../wiki/WikiParser';
 import { getTemplateArrayData, getTemplateData } from '../../wiki/newTemplateParser';
+import {
+  INFOBOX, LuaProfiles, NAVIGATION, PERSON, TIME_RANGE, WEBSITE,
+} from './luaProfiles';
 
 export type MappingKind = 'safe' | 'conditional' | 'ambiguous';
 export type MappingSource = 'explicit' | 'generic' | 'person';
@@ -34,48 +37,14 @@ export type TemplateAnalysis = {
   notDerived: { property: string; param: string }[];
 };
 
-const PERSON_PROFILE: Record<string, { param: string; kind: MappingKind }> = {
-  P569: { param: 'תאריך לידה', kind: 'safe' },
-  P570: { param: 'תאריך פטירה', kind: 'safe' },
-  P19: { param: 'מקום לידה', kind: 'safe' },
-  P20: { param: 'מקום פטירה', kind: 'safe' },
-  P119: { param: 'מקום קבורה', kind: 'safe' },
-  P1477: { param: 'שם לידה', kind: 'safe' },
-  P27: { param: 'מדינה', kind: 'safe' },
-  P551: { param: 'מקום מגורים', kind: 'safe' },
-  P1449: { param: 'כינוי', kind: 'safe' },
-  P69: { param: 'השכלה', kind: 'safe' },
-  P2031: { param: 'התחלת פעילות', kind: 'safe' },
-  P2032: { param: 'סיום פעילות', kind: 'safe' },
-  // Fetched only when the parameter is '+', so a maps placeholder would mislead.
-  P106: { param: 'עיסוק', kind: 'conditional' },
-  P108: { param: 'מעסיק', kind: 'conditional' },
-  P812: { param: 'תואר', kind: 'safe' },
-  P811: { param: 'תואר', kind: 'safe' },
-  P512: { param: 'תואר', kind: 'safe' },
-  P97: { param: 'תואר', kind: 'safe' },
-  P2962: { param: 'תואר', kind: 'safe' },
-  P102: { param: 'מפלגה', kind: 'safe' },
-  P140: { param: 'השקפה דתית', kind: 'safe' },
-  // One property feeds both בן זוג and בת זוג; needs a manual decision.
-  P26: { param: 'בן זוג / בת זוג', kind: 'ambiguous' },
-  P451: { param: 'בן זוג / בת זוג', kind: 'ambiguous' },
-  P40: { param: 'ילדים', kind: 'safe' },
-  P1971: { param: 'מספר ילדים', kind: 'safe' },
-  P166: { param: 'פרסים והוקרה', kind: 'safe' },
-  P109: { param: 'חתימה', kind: 'safe' },
-  P856: { param: 'אתר אינטרנט', kind: 'safe' },
-};
-
 const PARAM_REF = /\{\{\{\s*([^|}<]+?)\s*(?:<includeonly>|\||\}\}\})/;
 const DIRECT_PARAM_REF = new RegExp(`^${PARAM_REF.source}`);
 const INVOKE = /^\{\{\s*(#invoke:\s*([^|}]+))(?=[|}])/;
-const INFOBOX = 'תבנית מידע';
 const IMAGE_SLOTS = ['תמונה', 'תמונה ימין', 'תמונה שמאל'];
-const DATE_DEFAULTS = { 'תאריך התחלה': 'P580', 'תאריך סיום': 'P582' };
 const WIKIDATA_ARG = /^(.+?)-ויקינתונים(-מרובה|-פשוט|-גובר|-מפורש)?$/;
 const PROPERTY_LIST = /^P\d+(?:\s*[,/]\s*P\d+)*$/;
 const DATE_PROPERTIES = /^P\d+(?:\s*,\s*P\d+)*$/;
+const CONDITIONAL_INVOKE = /^{{\s*#(?:תנאי|שווה|בחר|if|ifeq|switch):/i;
 const IMAGE_CONDITION = /^\{\{\s*(#תנאי|#if):/;
 
 function explicitProperties(arg: string, value: string): string[] {
@@ -128,7 +97,11 @@ function resolveCandidates(candidates: DerivedMapping[]): DerivedMapping {
   };
 }
 
-export function deriveMappings(wikitext: string, templateDataParams: ReadonlyMap<string, string>): DerivedMapping[] {
+export function deriveMappings(
+  wikitext: string,
+  templateDataParams: ReadonlyMap<string, string>,
+  profiles: LuaProfiles,
+): DerivedMapping[] {
   const { sourceText, structures } = parseTransclusion(wikitext);
   const candidates: DerivedMapping[] = [];
   const add = (property: string, param: string, kind: MappingKind, source: MappingSource) => {
@@ -142,13 +115,13 @@ export function deriveMappings(wikitext: string, templateDataParams: ReadonlyMap
     const invoke = INVOKE.exec(text);
     if (!invoke) return;
     const module = invoke[2].trim().replaceAll('_', ' ');
-    if (!module.startsWith(INFOBOX) && module !== 'טווח זמנים') return;
-    const { keyValueData: args } = getTemplateData(text, invoke[1], '');
+    if (!module.startsWith(INFOBOX) && module !== TIME_RANGE) return;
+    const { keyValueData: args, arrayData: positional = [] } = getTemplateData(text, invoke[1], '');
     if (!args) return;
 
-    if (module === 'טווח זמנים') {
+    if (module === TIME_RANGE) {
       if (args.qid !== '-') {
-        for (const [name, defaultProperty] of Object.entries(DATE_DEFAULTS)) {
+        for (const [name, defaultProperty] of Object.entries(profiles.dateDefaults)) {
           const ref = DIRECT_PARAM_REF.exec(args[name] ?? '');
           const properties = args[`${name}-ויקינתונים`] || defaultProperty;
           if (ref && DATE_PROPERTIES.test(properties)) {
@@ -161,9 +134,24 @@ export function deriveMappings(wikitext: string, templateDataParams: ReadonlyMap
       return;
     }
 
-    if (module === `${INFOBOX}/אתר`) {
-      const param = ['אתר אינטרנט', 'אתר רשמי'].find((name) => templateDataParams.has(name));
-      if (param) add('P856', param, 'safe', 'explicit');
+    if (module === WEBSITE) {
+      const ref = DIRECT_PARAM_REF.exec(positional[1] ?? '');
+      if (ref && templateDataParams.has(ref[1])) add(profiles.websiteProperty, ref[1], 'safe', 'explicit');
+      return;
+    }
+
+    if (module === NAVIGATION) {
+      const conditional = structures.some((outer) => outer.type === 'template' && outer.start < start
+        && outer.end >= end && CONDITIONAL_INVOKE.test(sourceText.slice(outer.start, outer.end)));
+      for (const {
+        position, propertyArg, property, seriesArg,
+      } of profiles.navigation) {
+        const ref = DIRECT_PARAM_REF.exec(positional[position] ?? '');
+        const id = args[propertyArg] || property;
+        if (ref && /^P\d+$/.test(id) && !args[seriesArg] && !args.qid) {
+          add(id, ref[1], conditional ? 'conditional' : 'safe', 'explicit');
+        }
+      }
       return;
     }
 
@@ -173,12 +161,15 @@ export function deriveMappings(wikitext: string, templateDataParams: ReadonlyMap
       if (match && !match[1].includes('-ויקינתונים')) {
         const [, base, modifier] = match;
         const isImage = IMAGE_SLOTS.includes(base);
+        const kind = modifier === '-מפורש' ? 'conditional' : 'safe';
+        const properties = explicitProperties(key, value);
         if (!isImage || args[base] !== '-') {
           const param = templateDataParams.has(base) && !isImage
             ? base : (labels[base] ?? base);
-          for (const property of explicitProperties(key, value)) {
-            add(property, param, modifier === '-מפורש' ? 'conditional' : 'safe', 'explicit');
-          }
+          properties.forEach((property) => add(property, param, kind, 'explicit'));
+        }
+        if (isImage && Object.entries(args).some(([arg, val]) => /^מידע-פרמטרי\d+$/.test(arg) && val === base)) {
+          properties.forEach((property) => add(property, base, kind, 'explicit'));
         }
       }
     }
@@ -186,22 +177,24 @@ export function deriveMappings(wikitext: string, templateDataParams: ReadonlyMap
     if (!('תמונה-ויקינתונים' in args) && args['תמונה'] !== '-'
       && args['תמונה ללא שאיבה אוטומטית'] !== 'כן' && !('תת-תבנית' in args)
       && args['כותרת תבנית'] !== '-') {
-      add('P18', labels['תמונה'] ?? 'תמונה', 'safe', 'generic');
+      add(profiles.imageProperty, labels['תמונה'] ?? 'תמונה', 'safe', 'generic');
     }
     if (!('כותרת תבנית' in args) && !('תת-תבנית' in args)) {
-      for (const property of ['P1705', 'P1476', 'P1559']) {
-        add(property, 'שם בשפת המקור', 'safe', 'generic');
+      for (const property of profiles.nativeName.properties) {
+        add(property, profiles.nativeName.param, 'safe', 'generic');
       }
     }
-    if (templateDataParams.has('קואורדינטות')
-      && ('קואורדינטות' in args || 'קואורדינטות-תצוגה' in args
-        || Object.entries(args).some(([key, value]) => /^תווית-מידע\d+$/.test(key) && value === 'קואורדינטות'))) {
-      add('P625', 'קואורדינטות', 'safe', 'generic');
+    const { param: coordinates, property: coordinateProperty } = profiles.coordinates;
+    if (templateDataParams.has(coordinates)
+      && (coordinates in args || `${coordinates}-תצוגה` in args
+        || Object.entries(args).some(([key, value]) => /^תווית-מידע\d+$/.test(key) && value === coordinates))) {
+      add(coordinateProperty, coordinates, 'safe', 'generic');
     }
 
-    if (module === `${INFOBOX}/אישיות`) {
-      for (const [property, { param, kind }] of Object.entries(PERSON_PROFILE)) {
-        if (args[param] !== '-') add(property, param, kind, 'person');
+    if (module === PERSON) {
+      for (const { property, params, plus } of profiles.person) {
+        const kind = plus ? 'conditional' : 'safe';
+        params.filter((param) => args[param] !== '-').forEach((param) => add(property, param, kind, 'person'));
       }
     }
   });
@@ -222,6 +215,7 @@ export function analyzeTemplate(
   title: string,
   wikitext: string,
   templateData: TemplateDataLike,
+  profiles: LuaProfiles,
 ): TemplateAnalysis {
   const params = (templateData.params && typeof templateData.params === 'object'
     && !Array.isArray(templateData.params))
@@ -233,7 +227,7 @@ export function analyzeTemplate(
     ...Object.keys(params).map((name): [string, string] => [name, name]),
   ]);
   const current = templateData.maps?.wikidata ?? {};
-  const derived = deriveMappings(wikitext, paramNames);
+  const derived = deriveMappings(wikitext, paramNames, profiles);
   const derivedProperties = new Set(derived.map(({ property }) => property));
 
   const analysis: TemplateAnalysis = {
@@ -306,10 +300,10 @@ export function formatReport(
     '',
     'מיפויים נגזרו מפרמטרי <code>-ויקינתונים</code> מפורשים בתבנית '
     + '(כולל invoke מקונן של טווח זמנים ודפוס <code><nowiki>{{{פרמטר|{{#property:P}}}}</nowiki></code>), '
-    + 'מפרופיל בסיס גנרי של יחידה:תבנית מידע (תמונה, שם בשפת המקור, קואורדינטות) '
-    + 'ומפרופיל יחידה:תבנית מידע/אישיות. מותנים ב־<code>+</code> ודו־משמעיים אינם מוצעים כהוספה. '
+    + 'ומקוד המקור העדכני של היחידות תבנית מידע, אישיות, אתר, טווח זמנים וטבלת ניווט. '
+    + 'מיפויים מותנים ודו־משמעיים אינם מוצעים כהוספה. '
     + 'מיפויים קיימים שלא נגזרו אינם בהכרח מיושנים: חלקם מגיעים ממודולים אחרים '
-    + '(למשל טבלת ניווט, מפה) או נוספו ידנית, ולכן אינם מוצעים למחיקה.',
+    + '(למשל מפה) או נוספו ידנית, ולכן אינם מוצעים למחיקה.',
     '',
     '== סיכום ==',
     '',
@@ -319,7 +313,7 @@ export function formatReport(
     + `סך הכול '''${total('additions')}''' מיפויים חדשים`,
     '* תבניות בלי maps כיום שיקבלו maps לראשונה: '
     + `'''${firstMaps.filter((result) => result.additions.length > 0).length}''' מתוך ${firstMaps.length}`,
-    `* מותנים ב־<code>+</code> (לא מוסיפים, לדוח): ${total('conditional')} ב־${templatesWith('conditional')} תבניות`,
+    `* מותנים (לא מוסיפים, לדוח): ${total('conditional')} ב־${templatesWith('conditional')} תבניות`,
     `* מאפיינים עם כמה יעדים אפשריים: ${total('ambiguous')} ב־${templatesWith('ambiguous')} תבניות`,
     `* קונפליקטים עם maps קיים: ${total('conflicts')} ב־${templatesWith('conflicts')} תבניות`,
     `* פרמטר יעד חסר ב־TemplateData: ${total('missingParam')} ב־${templatesWith('missingParam')} תבניות`,

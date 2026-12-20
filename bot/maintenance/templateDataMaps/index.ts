@@ -5,6 +5,7 @@ import shabathProtectorDecorator from '../../decorators/shabathProtector';
 import {
   analyzeTemplate, formatReport, mergeScopeTitles, TemplateAnalysis,
 } from './core';
+import { deriveLuaProfiles, LUA_MODULE_PAGES } from './luaProfiles';
 
 const REPORT_PAGE = 'ויקיפדיה:בוט/רענון maps ב-TemplateData';
 const SUMMARY = 'עדכון דוח רענון maps ב-TemplateData';
@@ -30,9 +31,10 @@ export async function buildReport(api: ReportApi, date: string) {
   const titles = await collectTitles(api);
   const [templateData, contents] = await Promise.all([
     api.templateData(titles),
-    api.pagesContent(titles),
+    api.pagesContent([...titles, ...LUA_MODULE_PAGES]),
   ]);
 
+  const profiles = deriveLuaProfiles(contents);
   const results: TemplateAnalysis[] = [];
   const withoutTemplateData: string[] = [];
   for (const title of titles) {
@@ -40,7 +42,7 @@ export async function buildReport(api: ReportApi, date: string) {
     if (!data || data.missing != null || data.params === undefined) {
       withoutTemplateData.push(title);
     } else {
-      results.push(analyzeTemplate(title, contents[title] ?? '', data));
+      results.push(analyzeTemplate(title, contents[title] ?? '', data, profiles));
     }
   }
 
