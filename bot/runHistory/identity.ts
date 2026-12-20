@@ -20,6 +20,7 @@ const legacyMarker = new RegExp(
 
 type WikiRun = {
   id: string;
+  executionId?: string;
   signal?: AbortSignal;
   writer?: ReturnType<typeof createRunWriter>;
 };
@@ -45,19 +46,27 @@ export function currentRun() {
 export async function withRun<T>(
   requestedId: unknown,
   callback: (runId: string) => T,
-  { remainingMs, botName }: { remainingMs?: number; botName?: string } = {},
+  {
+    remainingMs, botName, botId: logicalBotId, executionId,
+  }: { remainingMs?: number; botName?: string; botId?: string; executionId?: string } = {},
 ) {
   const existing = currentRun();
-  if (requestedId === undefined && existing) return callback(existing.id);
+  if (requestedId === undefined && existing && logicalBotId === undefined) return callback(existing.id);
   const id = requestedId === undefined ? randomBytes(12).toString('hex') : requestedId;
   if (!isRunId(id)) throw new Error('runId must be 1–64 ASCII letters, digits or hyphens and start with a letter or digit');
+  if (logicalBotId !== undefined && !isBotId(logicalBotId)) throw new Error('Invalid botId');
+  if (executionId !== undefined && !isRunId(executionId)) throw new Error('Invalid executionId');
   const table = process.env.RUN_HISTORY_TABLE;
   const signal = existing?.signal ?? (table && remainingMs !== undefined
     ? AbortSignal.timeout(Math.max(0, remainingMs - 1_000)) : undefined);
   const functionName = process.env.AWS_LAMBDA_FUNCTION_NAME?.toLowerCase();
-  const botId = botName && isBotId(functionName) ? functionName : undefined;
-  const writer = table ? createRunWriter(id, table, { signal, botName, botId }) : undefined;
-  return runs.run({ id, signal, writer }, async () => {
+  const botId = logicalBotId ?? (botName && isBotId(functionName) ? functionName : undefined);
+  const writer = table ? createRunWriter(id, table, {
+    signal, botName, botId, executionId,
+  }) : undefined;
+  return runs.run({
+    id, signal, writer, executionId,
+  }, async () => {
     try {
       return await callback(id);
     } finally {

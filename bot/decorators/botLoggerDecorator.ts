@@ -93,41 +93,54 @@ const writeLogsToWiki = async (
 
 type BotLoggerOptions = {
   botName: string;
-  wikiApi?: IWikiApi; // For testing
+  botId?: string;
+  executionId?: string;
+  wikiApi?: IWikiApi;
 };
+
+export function runWithBotLogger<T>(
+  cb: (api: IWikiApi) => Promise<T>,
+  options: BotLoggerOptions,
+  requestedId: unknown,
+  remainingMs?: number,
+) {
+  const { botName, botId, executionId } = options;
+  const context: BotLoggerContext = { botName, logs: [] };
+
+  return loggerAsyncLocalStorage.run(context, () => withRun(requestedId, async () => {
+    let api: IWikiApi | undefined;
+    let loggedIn = false;
+    try {
+      api = options.wikiApi ?? WikiApi();
+      await api.login();
+      loggedIn = true;
+      return await cb(api);
+    } catch (error) {
+      context.thrownError = error instanceof Error ? error : new Error(String(error));
+      throw error;
+    } finally {
+      await currentRun()?.writer?.flush();
+      if (api && loggedIn) {
+        try {
+          await writeLogsToWiki(api, context);
+        } catch (logError) {
+          console.error('Failed to write logs to wiki:', logError);
+        }
+      }
+    }
+  }, {
+    remainingMs, botName, botId, executionId,
+  }));
+}
 
 export default function botLoggerDecorator<T>(
   cb: (...args: any[]) => Promise<T>,
   options: BotLoggerOptions,
 ) {
-  const wrappedWithShabath = shabathProtectorDecorator(async (...args: any[]): Promise<T | undefined> => {
-    const context: BotLoggerContext = {
-      botName: options.botName,
-      logs: [],
-    };
-
-    return loggerAsyncLocalStorage.run(context, async () => {
-      const api = options.wikiApi ?? WikiApi();
-      await api.login();
-
-      const remainingMs = args[1]?.getRemainingTimeInMillis?.();
-      return withRun(runIdFromEvent(args[0]), async () => {
-        try {
-          return await cb(...args);
-        } catch (error) {
-          context.thrownError = error instanceof Error ? error : new Error(String(error));
-          throw error;
-        } finally {
-          await currentRun()?.writer?.flush();
-          try {
-            await writeLogsToWiki(api, context);
-          } catch (logError) {
-            console.error('Failed to write logs to wiki:', logError);
-          }
-        }
-      }, { remainingMs, botName: options.botName });
-    });
-  });
-
-  return wrappedWithShabath;
+  return shabathProtectorDecorator((...args: any[]) => runWithBotLogger(
+    () => cb(...args),
+    options,
+    runIdFromEvent(args[0]),
+    args[1]?.getRemainingTimeInMillis?.(),
+  ));
 }

@@ -16,6 +16,7 @@ const mockDeadSeaModel = {
 };
 
 const wikiApiMock = WikiApiMock();
+const mockWikiDataLogin = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
 const fetchUrlLikeBrowserMock: any = jest.fn();
 
 jest.unstable_mockModule('../wiki/WikiApi', () => ({
@@ -23,7 +24,7 @@ jest.unstable_mockModule('../wiki/WikiApi', () => ({
 }));
 
 jest.unstable_mockModule('../wiki/WikidataAPI', () => ({
-  default: jest.fn(() => ({})),
+  default: jest.fn(() => ({ login: mockWikiDataLogin })),
 }));
 
 jest.unstable_mockModule('../kineret/KineretModel', () => ({
@@ -66,6 +67,35 @@ describe('kineretBot', () => {
     expect(mockDeadSeaModel.fetchLevelData).toHaveBeenCalledWith();
     expect(mockDeadSeaModel.updateWikiTemplate).toHaveBeenCalledWith();
     expect(mockDeadSeaModel.updateWikiData).toHaveBeenCalledWith();
+  });
+
+  it('continues with the Dead Sea when the Kineret update fails', async () => {
+    mockKineretModel.updateWikiTemplate.mockRejectedValueOnce(new Error('Kineret failed'));
+    wikiApiMock.articleContent.mockResolvedValue({ content: '', revid: 1 });
+
+    await expect(kineretBot({ runId: 'lake-test' })).rejects.toThrow('kineret-level');
+
+    expect(mockKineretModel.updateWikiData).not.toHaveBeenCalled();
+    expect(mockDeadSeaModel.updateWikiData).toHaveBeenCalledTimes(1);
+    expect(wikiApiMock.edit).toHaveBeenCalledTimes(1);
+    expect(wikiApiMock.edit.mock.calls[0][2]).toContain('Kineret failed');
+  });
+
+  it('preserves the template updates and reports both failed Wikidata logins', async () => {
+    mockWikiDataLogin.mockRejectedValueOnce(new Error('first login')).mockRejectedValueOnce(new Error('second login'));
+    wikiApiMock.articleContent.mockResolvedValue({ content: '', revid: 1 });
+
+    await expect(kineretBot()).rejects.toMatchObject({
+      errors: [
+        expect.objectContaining({ message: expect.stringContaining('first login') }),
+        expect.objectContaining({ message: expect.stringContaining('second login') }),
+      ],
+    });
+
+    expect(mockKineretModel.updateWikiTemplate).toHaveBeenCalledTimes(1);
+    expect(mockDeadSeaModel.updateWikiTemplate).toHaveBeenCalledTimes(1);
+    expect(mockKineretModel.updateWikiData).not.toHaveBeenCalled();
+    expect(mockDeadSeaModel.updateWikiData).not.toHaveBeenCalled();
   });
 
   describe('defaultDataFetcher', () => {

@@ -15,8 +15,8 @@ const botPartition = (botId: string) => ({ S: `!bot#${botId}` });
 const datePrefix = 'date#';
 const keyPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z#(?:[a-z0-9.-]+#(?:edit|log)#\d+|batch#[a-f0-9-]{36})$/;
 
-export type RunWriteOptions = { botName?: string; botId?: string; signal?: AbortSignal };
-export type RunIndexEntry = { id: string; startedAt: string; botName?: string; botId?: string };
+export type RunWriteOptions = { botName?: string; botId?: string; executionId?: string; signal?: AbortSignal };
+export type RunIndexEntry = { id: string; startedAt: string; botName?: string; botId?: string; executionId?: string };
 
 export function isActionCursor(value: string): boolean {
   return value.length <= 150 && keyPattern.test(value);
@@ -89,12 +89,12 @@ export async function loadRunBot(runId: string, tableName: string) {
     Limit: 1,
   }));
   const item = result.Items?.[0];
-  return { botId: item?.botId?.S, botName: item?.botName?.S };
+  return { botId: item?.botId?.S, botName: item?.botName?.S, executionId: item?.executionId?.S };
 }
 
 export async function indexRun(run: RunIndexEntry, tableName: string, signal?: AbortSignal) {
   const {
-    id, startedAt, botName, botId,
+    id, startedAt, botName, botId, executionId,
   } = run;
   const listing = {
     action: { S: `${datePrefix}${startedAt}#${id}` },
@@ -116,6 +116,7 @@ export async function indexRun(run: RunIndexEntry, tableName: string, signal?: A
               action: runIndexKey(id),
               ...(botName && { botName: { S: botName } }),
               ...(botId && { botId: { S: botId } }),
+              ...(executionId && { executionId: { S: executionId } }),
             },
             ConditionExpression: 'attribute_not_exists(runId)',
           },

@@ -237,6 +237,42 @@ describe('wiki bot run history', () => {
       });
     });
 
+    it('indexes distinct logical bots in the same Lambda and records the execution metadata on failure', async () => {
+      process.env.AWS_LAMBDA_FUNCTION_NAME = 'shared-function';
+      const record = () => {
+        trackWrite(apiUrl, '?action=edit', 'post', new URLSearchParams(), wikiActor)
+          ?.recordResult({ edit: { newrevid: 81, newtimestamp: time } });
+      };
+
+      await expect(withRun('first', () => {
+        record();
+        throw new Error('after edit');
+      }, { botId: 'logical-first', botName: 'First bot', executionId: 'batch' })).rejects.toThrow('after edit');
+
+      await withRun('second', record, { botId: 'logical-second', botName: 'Second bot', executionId: 'batch' });
+
+      expect(dynamoSend.mock.calls.map(([{ input }]) => input.Item.runId.S)).toStrictEqual(['first', 'second']);
+      expect(indexSend.mock.calls.map(([{ input }]) => input.TransactItems[0].Put.Item)).toStrictEqual([
+        expect.objectContaining({ botId: { S: 'logical-first' }, executionId: { S: 'batch' } }),
+        expect.objectContaining({ botId: { S: 'logical-second' }, executionId: { S: 'batch' } }),
+      ]);
+      expect(indexSend.mock.calls.map(([{ input }]) => input.TransactItems[2].Put.Item.runId.S))
+        .toStrictEqual(['!bot#logical-first', '!bot#logical-second']);
+    });
+
+    it('validates the explicit identity and opens a separate nested logical run', async () => {
+      await expect(withRun(runId, () => {}, { botId: 'Bad' })).rejects.toThrow('Invalid botId');
+      await expect(withRun(runId, () => {}, { executionId: 'bad/id' })).rejects.toThrow('Invalid executionId');
+
+      await withRun(runId, async () => {
+        await withRun(undefined, () => expect(currentRun()?.id).not.toBe(runId), { botId: 'inner' });
+
+        expect(currentRun()?.id).toBe(runId);
+      });
+
+      expect(currentRun()).toBeUndefined();
+    });
+
     it('does not add an index entry for a run with no recorded actions', async () => {
       await withRun(runId, () => {});
 
@@ -652,6 +688,29 @@ describe('wiki bot run history', () => {
       });
     });
 
+    it('preserves legacy bot URLs while distinguishing the old combined history', async () => {
+      dynamoSend.mockResolvedValueOnce({
+        Items: [
+          { action: { S: 'protect-templates-function' }, botName: { S: 'הגנה' } },
+          { action: { S: 'protect-main-page' }, botName: { S: 'הגנה' } },
+        ],
+      });
+      const response = await view(botsEvent);
+
+      expect(response.body).toContain('href="/bots/protect-templates-function">בוטי ההגנה — היסטוריה משותפת');
+      expect(response.body).toContain('href="/bots/protect-main-page">הגנה');
+    });
+
+    it('shows execution IDs without merging run pages', async () => {
+      runBotSend.mockResolvedValueOnce({
+        Items: [{ botId: { S: 'protect-main-page' }, botName: { S: 'הגנה' }, executionId: { S: 'batch-1' } }],
+      });
+      const response = await view(urlEvent);
+
+      expect(response.body).toContain('מזהה הפעלה משותפת: <bdi>batch-1</bdi>');
+      expect(response.body).toContain('/bots/protect-main-page');
+    });
+
     it('reads only the requested bot and uses its partition in the pagination cursor', async () => {
       dynamoSend.mockResolvedValueOnce({
         Items: [{ action: { S: indexCursor }, botName: { S: 'בוט כנרת' } }],
@@ -660,12 +719,21 @@ describe('wiki bot run history', () => {
       const first = await view(botEvent);
       const older = await view({ ...botEvent, queryStringParameters: { cursor: indexCursor } });
 
-      expect(first.body).toContain('<h1>בוט כנרת</h1>');
+      expect(first.body).toContain('<h1>מפלסי הכנרת וים המלח — היסטוריה משותפת</h1>');
       expect(first.body).toContain(`href="/run/${runId}"`);
       expect(dynamoSend.mock.calls[1][0].input.ExclusiveStartKey).toStrictEqual({
         runId: { S: '!bot#kineret-level-function' }, action: { S: indexCursor },
       });
       expect(older.body).toContain('אין ריצות להצגה');
+    });
+
+    it('uses the new bot name for a logical bot index', async () => {
+      dynamoSend.mockResolvedValueOnce({
+        Items: [{ action: { S: indexCursor }, botName: { S: 'בוט מפלס הכנרת' } }],
+      });
+      const response = await view({ ...botEvent, rawPath: '/bots/kineret-level' });
+
+      expect(response.body).toContain('<h1>בוט מפלס הכנרת</h1>');
     });
 
     it('handles an empty bot directory and unknown bot URLs', async () => {
