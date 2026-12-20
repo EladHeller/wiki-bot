@@ -4,6 +4,7 @@ import {
 import WikiApiMock from '../../testConfig/mocks/wikiApi.mock';
 import { getLocalTimeAndDate } from '../utilities';
 import { logger } from '../utilities/logger';
+import { currentRun, withRun } from '../runHistory/identity';
 
 const moduleMockApi = WikiApiMock();
 jest.unstable_mockModule('../wiki/WikiApi', () => ({
@@ -14,6 +15,7 @@ jest.unstable_mockModule('../wiki/WikiApi', () => ({
 process.env.BOT_NAME = 'Logger-bot';
 
 const { default: botLoggerDecorator } = await import('../decorators/botLoggerDecorator');
+const { default: runLogicalBots, logicalRunId } = await import('../decorators/runLogicalBots');
 
 describe('botLoggerDecorator', () => {
   const mockApi = WikiApiMock();
@@ -329,5 +331,139 @@ describe('botLoggerDecorator', () => {
 
     expect(content).toContain('===לוגים===');
     expect(content).toContain('info');
+  });
+});
+
+describe('logical bot execution', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    moduleMockApi.login.mockResolvedValue(undefined);
+    moduleMockApi.articleContent.mockResolvedValue({ content: '', revid: 123 });
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+  });
+
+  afterEach(() => { jest.restoreAllMocks(); });
+
+  it('isolates diagnostics, closes a failed run and continues with the next bot', async () => {
+    const failure = new Error('first failed');
+    const scopes: unknown[] = [];
+    const result = runLogicalBots([
+      {
+        botId: 'first',
+        botName: 'First bot',
+        run: async () => {
+          scopes.push([currentRun()?.id, currentRun()?.executionId, moduleMockApi.edit.mock.calls.length]);
+          logger.logInfo('First only');
+          throw failure;
+        },
+      },
+      {
+        botId: 'second',
+        botName: 'Second bot',
+        run: async () => {
+          scopes.push([currentRun()?.id, currentRun()?.executionId, moduleMockApi.edit.mock.calls.length]);
+          logger.logWarning('Second only');
+        },
+      },
+    ], { runId: 'batch' });
+
+    await expect(result).rejects.toMatchObject({
+      message: expect.stringContaining('first failed'),
+      errors: [expect.objectContaining({ cause: failure })],
+    });
+    expect(scopes).toStrictEqual([
+      [logicalRunId('batch', 'first'), 'batch', 0],
+      [logicalRunId('batch', 'second'), 'batch', 1],
+    ]);
+    expect(currentRun()).toBeUndefined();
+
+    const logs = moduleMockApi.edit.mock.calls.map(([, summary, content]) => ({
+      summary,
+      first: content.includes('First only'),
+      failure: content.includes('first failed'),
+      second: content.includes('Second only'),
+    }));
+
+    expect(logs).toStrictEqual([
+      {
+        summary: 'לוג ריצה: First bot', first: true, failure: true, second: false,
+      },
+      {
+        summary: 'לוג ריצה: Second bot', first: false, failure: false, second: true,
+      },
+    ]);
+  });
+
+  it('derives stable distinct child IDs, even in a surrounding manual run', async () => {
+    const ids: (string | undefined)[] = [];
+    const bot = {
+      botId: 'a',
+      botName: 'A',
+      run: async () => {
+        ids.push(currentRun()?.id);
+
+        expect(currentRun()?.executionId).toBe('manual');
+      },
+    };
+    await withRun('manual', async () => {
+      await runLogicalBots([bot, { ...bot, botId: 'b' }]);
+
+      expect(currentRun()?.id).toBe('manual');
+    });
+    await runLogicalBots([bot], { runId: 'manual' });
+
+    expect(ids).toStrictEqual([logicalRunId('manual', 'a'), logicalRunId('manual', 'b'), logicalRunId('manual', 'a')]);
+    expect(ids[0]).not.toBe(ids[1]);
+    expect(moduleMockApi.edit).not.toHaveBeenCalled();
+  });
+
+  it('gives runs without an explicit ID a fresh execution identity', async () => {
+    const ids: (string | undefined)[] = [];
+    const bot = { botId: 'a', botName: 'A', run: async () => { ids.push(currentRun()?.executionId); } };
+    await runLogicalBots([bot]);
+    await runLogicalBots([bot]);
+
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).toMatch(/^[0-9a-f]{24}$/);
+    expect(ids[0]).not.toBe(ids[1]);
+  });
+
+  it('reports a login failure and still attempts independent siblings', async () => {
+    const first = jest.fn<() => Promise<void>>();
+    const second = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    moduleMockApi.login.mockRejectedValueOnce(new Error('Login failed'));
+
+    await expect(runLogicalBots([
+      { botId: 'first', botName: 'First', run: first },
+      { botId: 'second', botName: 'Second', run: second },
+    ], { runId: 'batch' })).rejects.toThrow('Login failed');
+
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(moduleMockApi.edit).not.toHaveBeenCalled();
+  });
+
+  it('does not start bots that cannot run before the invocation ends', async () => {
+    const first = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const second = jest.fn<() => Promise<void>>();
+    const remaining = jest.fn<() => number>().mockReturnValueOnce(5_000).mockReturnValue(1_000);
+
+    await expect(runLogicalBots([
+      { botId: 'a', botName: 'A', run: first },
+      { botId: 'b', botName: 'B', run: second },
+    ], { runId: 'batch' }, { getRemainingTimeInMillis: remaining })).rejects.toThrow('b: insufficient invocation time');
+
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).not.toHaveBeenCalled();
+    expect(moduleMockApi.login).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects invalid execution IDs and bot definitions before any wiki actions', async () => {
+    const bot = { botId: 'a', botName: 'A', run: async () => {} };
+
+    await expect(runLogicalBots([bot], { runId: 'bad/id' })).rejects.toThrow('Invalid runId');
+    await expect(runLogicalBots([bot, bot])).rejects.toThrow('duplicate botId');
+    await expect(runLogicalBots([{ ...bot, botId: 'Bad ID' }])).rejects.toThrow('Invalid');
+    expect(moduleMockApi.login).not.toHaveBeenCalled();
   });
 });

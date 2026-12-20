@@ -121,6 +121,11 @@ function scrollResults({
 }
 
 const botListLink = '<nav><a href="/bots">כל הבוטים</a></nav>';
+const legacyBotNames = new Map([
+  ['protect-templates-function', 'בוטי ההגנה — היסטוריה משותפת'],
+  ['delete-redirects-function', 'בוטי המחיקה — היסטוריה משותפת'],
+  ['kineret-level-function', 'מפלסי הכנרת וים המלח — היסטוריה משותפת'],
+]);
 
 async function showRunIndex(cursor: string | undefined, botId?: string) {
   if (cursor !== undefined && !isRunId(indexCursorPattern.exec(cursor)?.[1])) {
@@ -133,7 +138,7 @@ async function showRunIndex(cursor: string | undefined, botId?: string) {
     const { runs, next } = await loadRunIndex(cursor, tableName, botId);
     const botName = runs[0]?.botName;
     if (botId && !cursor && !runs.length) return page(404, 'הבוט לא נמצא', botListLink);
-    const title = botId && botName ? escapeHtml(botName) : heading;
+    const title = botId && botName ? escapeHtml(legacyBotNames.get(botId) ?? botName) : heading;
     const items = runs.map((run) => runListItem(botId ? { ...run, botName: undefined } : run));
     const results = scrollResults({
       id: 'run-list', items, emptyMessage: 'אין ריצות להצגה.', next, moreLabel: 'ריצות קודמות',
@@ -153,7 +158,7 @@ async function showBotDirectory() {
     if (!tableName) throw new Error('Missing RUN_HISTORY_TABLE');
     const bots = await loadBotDirectory(tableName);
     const items = bots.map(({ id, botName }) => (
-      `<li><a href="/bots/${encodeURIComponent(id)}">${escapeHtml(botName)}</a></li>`
+      `<li><a href="/bots/${encodeURIComponent(id)}">${escapeHtml(legacyBotNames.get(id) ?? botName)}</a></li>`
     ));
     const content = items.length ? `<ul id="bot-list">${items.join('')}</ul>` : '<p>אין בוטים להצגה.</p>';
     return page(200, heading, `${navigation}${content}`);
@@ -165,10 +170,10 @@ async function showBotDirectory() {
 
 async function resolveRunBot(runId: string, actionBotName: string | undefined, tableName: string) {
   try {
-    const { botId, botName = actionBotName } = await loadRunBot(runId, tableName);
-    if (isBotId(botId) || !botName) return { botId, botName };
+    const { botId, botName = actionBotName, executionId } = await loadRunBot(runId, tableName);
+    if (isBotId(botId) || !botName) return { botId, botName, executionId };
     const matches = (await loadBotDirectory(tableName)).filter((bot) => bot.botName === botName && isBotId(bot.id));
-    return { botId: matches.length === 1 ? matches[0].id : undefined, botName };
+    return { botId: matches.length === 1 ? matches[0].id : undefined, botName, executionId };
   } catch (error) {
     logger.logWarning(`Could not look up the bot for run history: ${error}`);
     return { botName: actionBotName };
@@ -202,7 +207,7 @@ export async function main(event: {
   try {
     if (!tableName) throw new Error('Missing RUN_HISTORY_TABLE');
     const { actions, botName: actionBotName, next } = await loadActions(runId, cursor, tableName);
-    const [visible, { botId, botName }] = await Promise.all([
+    const [visible, { botId, botName, executionId }] = await Promise.all([
       visibleActions(actions), resolveRunBot(runId, actionBotName, tableName),
     ]);
     const botLink = isBotId(botId) ? `<a href="/bots/${encodeURIComponent(botId)}">ריצות הבוט</a>` : '';
@@ -215,8 +220,10 @@ export async function main(event: {
       moreLabel: 'עוד פעולות',
       previousLink: cursor ? `<a href="/run/${runId}">לראש הרשימה</a>` : undefined,
     });
-    const title = botName ? `${escapeHtml(botName)} · ${heading}` : heading;
-    return page(200, title, `${navigation}${results}`, Boolean(next));
+    const name = (botId && legacyBotNames.get(botId)) || botName;
+    const title = name ? `${escapeHtml(name)} · ${heading}` : heading;
+    const execution = isRunId(executionId) ? `<p>מזהה הפעלה משותפת: <bdi>${escapeHtml(executionId)}</bdi></p>` : '';
+    return page(200, title, `${navigation}${execution}${results}`, Boolean(next));
   } catch (error) {
     logger.logError(error);
     return page(503, heading, '<p>רשימת הפעולות אינה זמינה כרגע. נסו לטעון את הדף שוב בהמשך.</p>');

@@ -1,6 +1,7 @@
 import { JSDOM } from 'jsdom';
-import botLoggerDecorator from '../decorators/botLoggerDecorator';
-import WikiApi from '../wiki/WikiApi';
+import runLogicalBots from '../decorators/runLogicalBots';
+import shabathProtectorDecorator from '../decorators/shabathProtector';
+import type { IWikiApi } from '../wiki/WikiApi';
 import WikiDataAPI from '../wiki/WikidataAPI';
 import KineretModel from './KineretModel';
 import DeadSeaModel from './DeadSeaModel';
@@ -44,30 +45,42 @@ export const kineretDataFetcher = async (url: string): Promise<KineretApiRespons
 
 export const getCurrentDate = () => new Date();
 
-export default async function kineretBot() {
-  const wikiApi = WikiApi();
+async function updateKineret(wikiApi: IWikiApi) {
   const wikiDataApi = WikiDataAPI();
-
-  await wikiApi.login();
-
-  const kineretModel = KineretModel(wikiApi, wikiDataApi, {
+  const wikiDataLogin = wikiDataApi.login();
+  wikiDataLogin.catch(() => undefined);
+  const model = KineretModel(wikiApi, wikiDataApi, {
     templatePage: 'תבנית:מפלס הכנרת',
     apiUrl: 'https://kineret.org.il/',
   }, kineretDataFetcher, getCurrentDate);
 
-  const deadSeaModel = DeadSeaModel(wikiApi, wikiDataApi, {
+  await model.fetchLevelData();
+  await model.updateWikiTemplate();
+  await wikiDataLogin;
+  await model.updateWikiData();
+}
+
+async function updateDeadSea(wikiApi: IWikiApi) {
+  const wikiDataApi = WikiDataAPI();
+  const wikiDataLogin = wikiDataApi.login();
+  wikiDataLogin.catch(() => undefined);
+  const model = DeadSeaModel(wikiApi, wikiDataApi, {
     templatePage: 'תבנית:מפלס ים המלח',
     apiUrl: DEAD_SEA_API_URL,
     shouldUpdateWikiData: true,
   }, defaultDataFetcher, getCurrentDate);
 
-  await kineretModel.fetchLevelData();
-  await kineretModel.updateWikiTemplate();
-  await kineretModel.updateWikiData();
-
-  await deadSeaModel.fetchLevelData();
-  await deadSeaModel.updateWikiTemplate();
-  await deadSeaModel.updateWikiData();
+  await model.fetchLevelData();
+  await model.updateWikiTemplate();
+  await wikiDataLogin;
+  await model.updateWikiData();
 }
 
-export const main = botLoggerDecorator(kineretBot, { botName: 'בוט כינרת' });
+export default async function kineretBot(event?: unknown, context?: { getRemainingTimeInMillis(): number }) {
+  return runLogicalBots([
+    { botId: 'kineret-level', botName: 'בוט מפלס הכנרת', run: updateKineret },
+    { botId: 'dead-sea-level', botName: 'בוט מפלס ים המלח', run: updateDeadSea },
+  ], event, context);
+}
+
+export const main = shabathProtectorDecorator(kineretBot);

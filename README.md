@@ -120,7 +120,8 @@ The production stack in `us-east-1` serves the index at `https://wikibot.eladhel
 individual runs at `/run/<runId>`. Both the custom hostname and the original `RunHistoryUrl` Lambda
 endpoint support these paths. The old index path `/` redirects to `/runs`, retaining the pagination cursor.
 The bot directory is served at `/bots`. Each bot's recorded runs have a permanent link at `/bots/<function-name>`
-using the lowercase Lambda function name. The directory lists bots with recorded activity.
+using a stable logical bot ID when configured, otherwise the lowercase Lambda function name. The directory lists
+bots with recorded activity. The previous combined bot pages remain available as shared historical records.
 The index lists the newest runs first and loads older pages as the reader scrolls.
 
 The deploy workflow discovers the existing public `eladheller.com` Route 53 zone and provisions the
@@ -138,6 +139,15 @@ summaries and log reasons when the tool name is configured. Indexed runs can als
 
 Scheduled invocations get a random run ID. Set `runId` in a manual Lambda event to choose the ID, or run
 `npm run dev -- --run-id=example-run` locally. Supplied IDs may use ASCII letters, digits and hyphens. The same supplied ID intentionally groups activities together.
+
+For a Lambda containing multiple logical bots, the supplied ID instead identifies the shared execution (a random ID
+is generated if absent). Each bot gets its own deterministic run ID from the execution ID and the bot ID; the
+execution ID appears on recorded run pages. The existing run history of each combined Lambda is kept unchanged.
+Logical bots execute sequentially and flush their own logs before the next bot starts. A thrown failure does not stop
+independent siblings; the Lambda reports an aggregate failure at the end, retaining the failed bot IDs and run IDs.
+Existing per-item error handling remains in each bot. A new bot is not started when at most one second remains.
+A Lambda retry may run the successful siblings again; the grouping does not imply exactly-once execution.
+A hard timeout may leave an incomplete run, as before.
 To index local writes, set `RUN_HISTORY_TABLE=wiki-bot-run-history` and
 `RUN_HISTORY_REGION` in `.env` and use AWS credentials allowed to put items in that table. Set
 `RUN_HISTORY_TOOL_NAME` to include the run details link in summaries and log reasons.

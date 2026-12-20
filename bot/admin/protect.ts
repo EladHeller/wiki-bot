@@ -1,11 +1,12 @@
 /* eslint-disable import/prefer-default-export */
 import { getLocalDate, promiseSequence } from '../utilities';
 import writeAdminBotLogs from './log';
-import botLoggerDecorator from '../decorators/botLoggerDecorator';
+import runLogicalBots from '../decorators/runLogicalBots';
+import shabathProtectorDecorator from '../decorators/shabathProtector';
 import { ArticleLog } from './types';
 import pagesWithoutProtectInMainPage from './pagesWithoutProtectInMainPage';
 import pagesWithCopyrightIssuesInMainPage from './pagesWithCopyrightIssuesInMainPage';
-import WikiApi, { IWikiApi } from '../wiki/WikiApi';
+import { IWikiApi } from '../wiki/WikiApi';
 import mainPageTemplates from '../wiki/mainPageTemplates';
 import { logger } from '../utilities/logger';
 import { type PageInfo } from '../types';
@@ -265,26 +266,39 @@ async function writeCopyrightLogsIfNeeded(api: IWikiApi) {
   }
 }
 
-export async function protectBot() {
-  const api = WikiApi();
-  await api.login();
-
-  const unitPages = await getUnitPagesToProtect(api);
-  const templateCssPages = await getTemplateCssPagesToProtect(api);
-  const needToProtect = await collectMainPagePagesToProtect(api);
-  const allConvertPages = await getConvertBotPagesToProtect(api);
-  const convertPages = filterConvertBotPages(allConvertPages);
-
-  const errors = await protectPages(api, needToProtect, MAIN_PAGE_PROTECT, 'מופיע בעמוד הראשי');
-  const convertErrors = await protectPages(api, convertPages, MAIN_PAGE_PROTECT, 'דפי מפרט של בוט ההסבה');
-  const unitErrors = await protectPages(api, unitPages, UNIT_NAMESPACE_PROTECT, 'הגנה על מרחב יחידה');
-  const templateCssErrors = await protectPages(api, templateCssPages, UNIT_NAMESPACE_PROTECT, 'הגנה על דפי CSS במרחב תבנית');
-
-  await writeConvertPageLogs(api, allConvertPages, convertPages, convertErrors);
-  await writeUnitPageLogs(api, unitPages, unitErrors);
-  await writeTemplateCssPageLogs(api, templateCssPages, templateCssErrors);
-  await writeMainPageProtectionLogs(api, needToProtect, errors);
+async function protectMainPage(api: IWikiApi) {
+  const titles = await collectMainPagePagesToProtect(api);
+  const errors = await protectPages(api, titles, MAIN_PAGE_PROTECT, 'מופיע בעמוד הראשי');
+  await writeMainPageProtectionLogs(api, titles, errors);
   await writeCopyrightLogsIfNeeded(api);
 }
 
-export const main = botLoggerDecorator(protectBot, { botName: 'בוט הגנת דפים שמופיעים בעמוד הראשי' });
+async function protectConvertPages(api: IWikiApi) {
+  const allPages = await getConvertBotPagesToProtect(api);
+  const titles = filterConvertBotPages(allPages);
+  const errors = await protectPages(api, titles, MAIN_PAGE_PROTECT, 'דפי מפרט של בוט ההסבה');
+  await writeConvertPageLogs(api, allPages, titles, errors);
+}
+
+async function protectUnitPages(api: IWikiApi) {
+  const titles = await getUnitPagesToProtect(api);
+  const errors = await protectPages(api, titles, UNIT_NAMESPACE_PROTECT, 'הגנה על מרחב יחידה');
+  await writeUnitPageLogs(api, titles, errors);
+}
+
+async function protectTemplateCssPages(api: IWikiApi) {
+  const titles = await getTemplateCssPagesToProtect(api);
+  const errors = await protectPages(api, titles, UNIT_NAMESPACE_PROTECT, 'הגנה על דפי CSS במרחב תבנית');
+  await writeTemplateCssPageLogs(api, titles, errors);
+}
+
+export async function protectBot(event?: unknown, context?: { getRemainingTimeInMillis(): number }) {
+  return runLogicalBots([
+    { botId: 'protect-main-page', botName: 'בוט הגנת דפים שמופיעים בעמוד הראשי', run: protectMainPage },
+    { botId: 'protect-convert-specs', botName: 'בוט הגנת דפי מפרט של בוט ההסבה', run: protectConvertPages },
+    { botId: 'protect-unit-namespace', botName: 'בוט הגנת דפי מרחב יחידה', run: protectUnitPages },
+    { botId: 'protect-template-css', botName: 'בוט הגנת דפי CSS במרחב תבנית', run: protectTemplateCssPages },
+  ], event, context);
+}
+
+export const main = shabathProtectorDecorator(protectBot);

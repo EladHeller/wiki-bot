@@ -38,7 +38,7 @@ export default function createRunWriter(runId: string, table: string, options: R
     newActions.forEach(([key]) => seen.add(key));
     if (!indexed && seen.size) {
       await indexRun({
-        id: runId, startedAt, botName: options.botName, botId: options.botId,
+        id: runId, startedAt, botName: options.botName, botId: options.botId, executionId: options.executionId,
       }, table, options.signal);
       indexed = true;
     }
