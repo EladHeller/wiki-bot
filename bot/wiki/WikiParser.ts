@@ -1,5 +1,5 @@
 export interface WikiStructure {
-  type: 'template' | 'parameter' | 'brace' | 'link' | 'wikilink' | 'nowiki' | 'comment' | 'math';
+  type: 'template' | 'parameter' | 'brace' | 'link' | 'wikilink' | 'nowiki' | 'comment' | 'math' | 'noinclude';
   start: number;
   end: number;
 }
@@ -19,7 +19,15 @@ const inertClosingTags: Partial<Record<WikiStructure['type'], string>> = {
   comment: '-->',
 };
 
-export function parseWikiStructures(text: string, startIndex?: number, title?: string): WikiStructure[] {
+const NOINCLUDE_OPEN = '<noinclude>';
+const NOINCLUDE_CLOSE = '</noinclude>';
+
+export function parseWikiStructures(
+  text: string,
+  startIndex?: number,
+  title?: string,
+  transclusion = false,
+): WikiStructure[] {
   const actualStartIndex = startIndex ?? 0;
   const structures: WikiStructure[] = [];
   const stack: Array<{ type: WikiStructure['type']; start: number }> = [];
@@ -32,11 +40,13 @@ export function parseWikiStructures(text: string, startIndex?: number, title?: s
     if (currentStructure && inertClosingTag) {
       if (text.substring(i, i + inertClosingTag.length) === inertClosingTag) {
         stack.pop();
-        structures.push({
-          type: currentStructure.type,
-          start: currentStructure.start,
-          end: i + inertClosingTag.length,
-        });
+        if (stack.at(-1)?.type !== 'noinclude') {
+          structures.push({
+            type: currentStructure.type,
+            start: currentStructure.start,
+            end: i + inertClosingTag.length,
+          });
+        }
         i += inertClosingTag.length;
       } else {
         i += 1;
@@ -50,6 +60,17 @@ export function parseWikiStructures(text: string, startIndex?: number, title?: s
     } else if (text.substring(i, i + 4) === '<!--') {
       stack.push({ type: 'comment', start: i });
       i += 4;
+    } else if (currentStructure?.type === 'noinclude') {
+      if (text.substring(i, i + NOINCLUDE_CLOSE.length).toLowerCase() === NOINCLUDE_CLOSE) {
+        stack.pop();
+        i += NOINCLUDE_CLOSE.length;
+        structures.push({ type: 'noinclude', start: currentStructure.start, end: i });
+      } else {
+        i += 1;
+      }
+    } else if (transclusion && text.substring(i, i + NOINCLUDE_OPEN.length).toLowerCase() === NOINCLUDE_OPEN) {
+      stack.push({ type: 'noinclude', start: i });
+      i += NOINCLUDE_OPEN.length;
     } else if (text.startsWith('{{{!}}', i)) {
       // A table opener uses a literal brace followed by the pipe magic word.
       i += 1;
@@ -129,6 +150,21 @@ export function parseWikiStructures(text: string, startIndex?: number, title?: s
   }
 
   return structures.sort((a, b) => a.start - b.start);
+}
+
+export function parseTransclusion(wikitext: string) {
+  const structures = parseWikiStructures(wikitext, 0, undefined, true);
+  const visibleSections: string[] = [];
+  let from = 0;
+  for (const { type, start, end } of structures) {
+    if (type === 'comment' || type === 'noinclude') {
+      // Keep offsets and prevent syntax from forming across an excluded range.
+      visibleSections.push(wikitext.slice(from, start), ' '.repeat(end - start));
+      from = end;
+    }
+  }
+  visibleSections.push(wikitext.slice(from));
+  return { sourceText: visibleSections.join(''), structures };
 }
 
 export function findStructureAtIndex(

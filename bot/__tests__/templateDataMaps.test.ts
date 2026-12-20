@@ -150,6 +150,17 @@ describe('explicit -ויקינתונים parameters', () => {
     expect(derived).not.toHaveProperty('P17');
   });
 
+  it('keeps a live invocation between a literal comment opener and a real comment', () => {
+    const wikitext = [
+      '<nowiki><!--</nowiki>',
+      '{{#invoke:תבנית מידע|מידע|מדינה-ויקינתונים=P17<!-- תיעוד פרמטר -->}}',
+      '<!-- הערת תיעוד -->',
+    ].join('\n');
+    const derived = byProperty(wikitext, params('מדינה'));
+
+    expect(derived.P17.param).toBe('מדינה');
+  });
+
   it('derives the {{{param|{{#property:P}}}} fallback', () => {
     const wikitext = '{{#invoke:תבנית מידע|מידע|\n|מידע160={{{מוטת כנפיים|{{#property:P2050}}}}}\n}}';
 

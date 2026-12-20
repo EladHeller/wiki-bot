@@ -1,4 +1,4 @@
-import { findStructureAtIndex, parseWikiStructures } from '../../wiki/WikiParser';
+import { findStructureAtIndex, parseTransclusion } from '../../wiki/WikiParser';
 import { getTemplateArrayData, getTemplateData } from '../../wiki/newTemplateParser';
 
 export type MappingKind = 'safe' | 'conditional' | 'ambiguous';
@@ -129,8 +129,7 @@ function resolveCandidates(candidates: DerivedMapping[]): DerivedMapping {
 }
 
 export function deriveMappings(wikitext: string, templateDataParams: ReadonlyMap<string, string>): DerivedMapping[] {
-  const sourceText = wikitext.replace(/<!--[\s\S]*?-->|<noinclude>[\s\S]*?<\/noinclude>/gi, '');
-  const structures = parseWikiStructures(sourceText);
+  const { sourceText, structures } = parseTransclusion(wikitext);
   const candidates: DerivedMapping[] = [];
   const add = (property: string, param: string, kind: MappingKind, source: MappingSource) => {
     candidates.push({
