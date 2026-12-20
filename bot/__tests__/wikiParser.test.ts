@@ -2,7 +2,7 @@
 import {
   afterEach, beforeEach, describe, expect, it, jest,
 } from '@jest/globals';
-import { nextWikiText, parseWikiStructures } from '../wiki/WikiParser';
+import { nextWikiText, parseTransclusion, parseWikiStructures } from '../wiki/WikiParser';
 
 describe('parseWikiStructures', () => {
   it('should parse structures without startIndex (default parameter)', () => {
@@ -23,6 +23,28 @@ describe('parseWikiStructures', () => {
     expect(structures[0].type).toBe('template');
   });
 
+  it('closes a template inside a parameter default before closing the parameter', () => {
+    const text = '{{{field|{{fallback}}}}}';
+    const structures = parseWikiStructures(text);
+
+    expect(structures).toStrictEqual([
+      { type: 'parameter', start: 0, end: text.length },
+      { type: 'template', start: 9, end: text.length - 3 },
+    ]);
+  });
+
+  it('parses the pipe magic word in a wiki table opener inside a template', () => {
+    const text = '{{wrapper|table={{{!}}\n{{!}}cell\n{{!}}}|other=value}}';
+    const structures = parseWikiStructures(text);
+
+    expect(structures).toStrictEqual([
+      { type: 'template', start: 0, end: text.length },
+      ...Array.from(text.matchAll(/\{\{!\}\}/g), ({ index, 0: magicWord }) => ({
+        type: 'template', start: index, end: index + magicWord.length,
+      })),
+    ]);
+  });
+
   it.each([
     ['nowiki', '<nowiki>', '</nowiki>'],
     ['comment', '<!--', '-->'],
@@ -37,6 +59,23 @@ describe('parseWikiStructures', () => {
     expect(structures).toStrictEqual([
       { type, start: 0, end: inertEnd },
       { type: 'template', start: inertEnd + 1, end: text.length },
+    ]);
+  });
+});
+
+describe('parseTransclusion', () => {
+  it('masks comments and documentation while preserving text and offsets in the transcluded source', () => {
+    const literal = '<nowiki><!--<noinclude></nowiki>';
+    const comment = '<!-- documentation -->';
+    const docs = '<noinclude><!-- </noinclude> -->{{example}}</NOINCLUDE>';
+    const template = '{{infobox|field=value}}';
+    const wikitext = `${literal}${comment}${docs}${template}`;
+    const { sourceText, structures } = parseTransclusion(wikitext);
+    const templates = structures.filter(({ type }) => type === 'template');
+
+    expect(sourceText).toBe(`${literal}${' '.repeat(comment.length + docs.length)}${template}`);
+    expect(templates).toStrictEqual([
+      { type: 'template', start: wikitext.indexOf(template), end: wikitext.length },
     ]);
   });
 });

@@ -18,17 +18,19 @@ Mappings are derived from the template wikitext, not from documentation lists, w
 the code:
 
 - Explicit `-ויקינתונים`, `-ויקינתונים-מרובה`, `-ויקינתונים-פשוט` and `-ויקינתונים-גובר`
-  invocation parameters, including nested טווח זמנים invokes (whose internal תאריך התחלה/סיום
-  names are bound to the user parameters in the same invoke) and the
-  `{{{param|{{#property:P}}}}` fallback pattern.
-- The generic infobox base profile: P18 to תמונה (unless automatic image fetching is disabled),
+  invocation parameters and the `{{{param|{{#property:P}}}}` fallback pattern.
+- For טווח זמנים, the user parameter and its list of properties come from the same invocation.
+  The unit defaults to P580 and P582 for the start and end dates when no properties are specified.
+- The generic infobox base profile: P18 to תמונה when automatic fetching is enabled and no
+  explicit image property is configured,
   P1705/P1476/P1559 to שם בשפת המקור (unless a custom title or subtemplate is used), and P625 to
   קואורדינטות.
-- The personality profile for תבנית מידע/אישיות, mirroring the fields that module fetches.
+- The personality profile for תבנית מידע/אישיות, including P2031 and P2032 for the activity dates.
 - P856 to אתר אינטרנט for תבנית מידע/אתר.
 
 Image slots (תמונה ימין/שמאל) resolve to the referenced user parameter, such as סמל or דגל, and
-row labels resolve to parameter names through תווית-מידעN/מידע-פרמטריN pairs.
+row labels resolve to parameter names through תווית-מידעN/מידע-פרמטריN pairs. Parameter aliases
+are converted to their canonical TemplateData names before comparing or proposing mappings.
 
 ## Classification
 
@@ -37,7 +39,8 @@ The report separates safe additions from cases that need a human decision:
 - Conditional mappings fetched only when the parameter is `+` (for example עיסוק and מעסיק in the
   personality profile, or `-ויקינתונים-מפורש`) are not proposed as additions, because a wizard
   placeholder would imply fetching when empty.
-- Ambiguous mappings (P26/P451 to בן זוג/בת זוג) are reported, not added.
+- Properties that feed multiple parameters, such as P26 and P451 for בן זוג/בת זוג, are reported
+  as ambiguous, including when an existing mapping uses one of the targets.
 - Conflicts with existing `maps`, and target parameters missing from TemplateData, are reported.
 - Existing `maps` entries that cannot be derived are never proposed for deletion; they may come
   from other modules or manual edits.
