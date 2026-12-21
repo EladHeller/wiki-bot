@@ -55,7 +55,14 @@ The report separates safe additions from cases that need a human decision:
 
 ## Running
 
-This is report-only: no template is ever edited. Invoke the Lambda with `{}` to create or update
+The bot adds only safe, previously absent mappings, by editing the single existing inline
+TemplateData block in the template's source. It verifies the source still matches the analyzed
+version, the raw Wikidata maps agree with the API, and the target parameters exist. It preserves
+other source text and uses the current base revision for edits. Missing or indirect TemplateData,
+changed pages, malformed data, and failed or deferred edits remain in the report with reasons.
+All other classifications are report-only; existing maps are never overwritten or deleted.
+
+Invoke the Lambda with `{}` to apply safe additions and create or update
 the report at ויקיפדיה:בוט/רענון maps ב-TemplateData, or with `{"dryRun":true}` to return the
 report without editing Wikipedia. The monthly schedule on the 15th at 08:00 UTC is disabled until
 the report is reviewed.
@@ -68,5 +75,4 @@ BASE_URL=https://he.wikipedia.org BOT_NAME=Sapper-bot node --input-type=module -
   'import { main } from "./dist/maintenance/templateDataMaps/index.js"; const { report } = await main({ dryRun: true }); console.log(report);'
 ```
 
-Automatic additive edits are a possible future phase, after the monthly reports are trusted.
-Deletions stay manual in every phase.
+Deletions and changes to existing mappings stay manual.

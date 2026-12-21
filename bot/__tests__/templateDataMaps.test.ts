@@ -14,7 +14,7 @@ const wikiApi = {
   searchPages: jest.fn<() => AsyncGenerator<{ title: string }[]>>(),
   templateData: jest.fn<() => Promise<Record<string, unknown>>>(),
   pagesContent: jest.fn<() => Promise<Record<string, string>>>(),
-  getPage: jest.fn<() => Promise<unknown>>(),
+  getPage: jest.fn<(title: string) => Promise<unknown>>(),
   create: jest.fn<IWikiApi['create']>(),
   edit: jest.fn<IWikiApi['edit']>(),
 };
@@ -540,6 +540,14 @@ describe('derivation edge cases', () => {
 
 describe('main handler', () => {
   const reportPage = 'ויקיפדיה:בוט/רענון maps ב-TemplateData';
+  const title = 'תבנית:מדען';
+  const source = '{{#invoke:תבנית מידע/אישיות|מידע|}}<noinclude><templatedata>{"params":{"מדינה":{}}}</templatedata></noinclude>';
+  const page = (content: string) => ({
+    revisions: [{ revid: 7, slots: { main: { '*': content } } }],
+  });
+  const mockReportPage = (report: unknown) => {
+    wikiApi.getPage.mockImplementation(async (name) => (name === title ? page(source) : report));
+  };
 
   const setupApi = () => {
     wikiApi.categroyTitles.mockImplementation(async function* category() {
@@ -553,11 +561,12 @@ describe('main handler', () => {
     });
     wikiApi.pagesContent.mockResolvedValue({
       ...luaSources,
-      'תבנית:מדען': '{{#invoke:תבנית מידע/אישיות|מידע|}}',
+      [title]: source,
     });
     wikiApi.getPage.mockReset();
     wikiApi.create.mockReset();
     wikiApi.edit.mockReset();
+    wikiApi.edit.mockResolvedValue({ edit: { result: 'Success' } } as never);
   };
 
   it('returns the report without publishing in a dry run', async () => {
@@ -571,27 +580,77 @@ describe('main handler', () => {
 
   it('creates the report page when missing', async () => {
     setupApi();
-    wikiApi.getPage.mockResolvedValue({ missing: '' });
-    const { report } = await main({});
+    mockReportPage({ missing: '' });
+    const { report, applied } = await main({});
 
     expect(wikiApi.create).toHaveBeenCalledWith(reportPage, expect.any(String), report);
-    expect(wikiApi.edit).not.toHaveBeenCalled();
+    expect(wikiApi.edit).toHaveBeenCalledTimes(1);
+    expect(wikiApi.edit).toHaveBeenCalledWith(title, expect.any(String), expect.stringContaining('"P27":"מדינה"'), 7);
+    expect(applied).toBe(1);
+    expect(report).toMatch(/נוספו: P27←מדינה[\s\S]*מותנים:[\s\S]*דו־משמעיים:[\s\S]*פרמטר חסר:/);
   });
 
   it('updates the report page and skips identical output', async () => {
     setupApi();
-    const page = (content: string) => ({
-      revisions: [{ revid: 7, slots: { main: { '*': content } } }],
-    });
-    wikiApi.getPage.mockResolvedValueOnce(page('Previous output'));
+    mockReportPage(page('Previous output'));
     const { report } = await main();
 
     expect(wikiApi.edit).toHaveBeenCalledWith(reportPage, expect.any(String), report, 7);
 
-    wikiApi.getPage.mockResolvedValueOnce(page(report));
+    mockReportPage(page(report));
     await main();
 
-    expect(wikiApi.edit).toHaveBeenCalledTimes(1);
+    expect(wikiApi.edit.mock.calls.filter(([name]) => name === reportPage)).toHaveLength(1);
+  });
+
+  it('continues after a failed template edit and reports both outcomes', async () => {
+    setupApi();
+    const secondTitle = 'תבנית:תלמיד';
+    wikiApi.categroyTitles.mockImplementation(async function* category() {
+      yield [{ title }, { title: secondTitle }];
+    });
+    wikiApi.templateData.mockResolvedValue(Object.fromEntries([title, secondTitle].map((name) => [
+      name, { title: name, params: { מדינה: {} }, maps: { wikidata: {} } },
+    ])));
+    wikiApi.pagesContent.mockResolvedValue({ ...luaSources, [title]: source, [secondTitle]: source });
+    const pages = new Map<string, unknown>([
+      [title, page(source)], [secondTitle, page(source)], [reportPage, { missing: '' }],
+    ]);
+    wikiApi.getPage.mockImplementation(async (name) => pages.get(name));
+    wikiApi.edit.mockRejectedValueOnce(new Error('edit conflict'));
+
+    const { report, applied } = await main();
+
+    expect(applied).toBe(1);
+    expect(wikiApi.edit).toHaveBeenCalledTimes(2);
+    expect(report).toContain('לא נוספו (העריכה נכשלה; יש לנסות שוב או לבדוק ידנית): P27←מדינה');
+    expect(report).toContain('נוספו: P27←מדינה');
+    expect(wikiApi.create).toHaveBeenCalledWith(reportPage, expect.any(String), report);
+  });
+
+  it('does not repeat a mapping already added by a previous run', async () => {
+    setupApi();
+    wikiApi.templateData.mockResolvedValue({
+      [title]: { title, params: { מדינה: {} }, maps: { wikidata: { P27: 'מדינה' } } },
+    });
+    mockReportPage({ missing: '' });
+    const { additions, applied } = await main();
+
+    expect(additions).toBe(0);
+    expect(applied).toBe(0);
+    expect(wikiApi.getPage).toHaveBeenCalledTimes(1);
+    expect(wikiApi.edit).not.toHaveBeenCalled();
+  });
+
+  it('reports deferred additions without editing the template when the run is nearly out of time', async () => {
+    setupApi();
+    mockReportPage({ missing: '' });
+    const { report, applied } = await main({}, { getRemainingTimeInMillis: () => 10_000 });
+
+    expect(applied).toBe(0);
+    expect(report).toContain('לא נוספו (לא נותר די זמן בריצה): P27←מדינה');
+    expect(wikiApi.edit).not.toHaveBeenCalled();
+    expect(wikiApi.create).toHaveBeenCalledWith(reportPage, expect.any(String), report);
   });
 
   it('rejects overwriting the report without a readable revision', async () => {

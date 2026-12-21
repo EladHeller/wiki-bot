@@ -386,6 +386,7 @@ export function formatReport(
   withoutTemplateData: TemplateWithoutData[],
   date: string,
   unavailableModules: string[] = [],
+  updates: ReadonlyMap<string, string | null> | undefined = undefined,
 ): string {
   const total = (field: 'additions' | 'conditional' | 'ambiguous' | 'conflicts' | 'missingParam' | 'notDerived' | 'unassigned') => results.reduce((sum, result) => sum + result[field].length, 0);
   const templatesWith = (field: 'additions' | 'conditional' | 'ambiguous' | 'conflicts' | 'missingParam' | 'notDerived' | 'unassigned') => results.filter((result) => result[field].length > 0).length;
@@ -393,8 +394,11 @@ export function formatReport(
   const unassignedTotal = total('unassigned') + withoutDataWithUnassigned.reduce((sum, row) => sum + row.unassigned.length, 0);
   const unassignedTemplates = templatesWith('unassigned') + withoutDataWithUnassigned.length;
   const firstMaps = results.filter((result) => result.currentMaps === 0);
+  const applied = results.filter(({ title }) => updates?.get(title) === null);
   const lines: string[] = [
-    `הדוח נוצר ב־${date} במצב דוח בלבד. לא בוצעו עריכות בתבניות.`,
+    updates
+      ? `הדוח נוצר ב־${date}. הבוט מוסיף מיפויים בטוחים בלבד ואינו משנה מיפויים קיימים.`
+      : `הדוח נוצר ב־${date} במצב דוח בלבד. לא בוצעו עריכות בתבניות.`,
     '',
     'מיפויים נגזרו מפרמטרי <code>-ויקינתונים</code> מפורשים בתבנית '
     + '(כולל invoke מקונן של טווח זמנים ודפוס <code><nowiki>{{{פרמטר|{{#property:P}}}}</nowiki></code>), '
@@ -410,7 +414,11 @@ export function formatReport(
       withoutTemplateData.length ? `, ועוד ${withoutTemplateData.length} בלי TemplateData` : ''}`,
     `* תבניות עם תוספות בטוחות מוצעות: '''${templatesWith('additions')}''', `
     + `סך הכול '''${total('additions')}''' מיפויים חדשים`,
-    '* תבניות בלי maps כיום שיקבלו maps לראשונה: '
+    ...(updates ? [
+      `* נוספו בפועל: '''${applied.reduce((sum, result) => sum + result.additions.length, 0)}''' מיפויים ב־${applied.length} תבניות`,
+      `* תבניות עם תוספות בטוחות שלא בוצעו: ${templatesWith('additions') - applied.length}`,
+    ] : []),
+    '* תבניות בלי maps לפני הריצה עם תוספות מוצעות: '
     + `'''${firstMaps.filter((result) => result.additions.length > 0).length}''' מתוך ${firstMaps.length}`,
     `* מותנים (לא מוסיפים, לדוח): ${total('conditional')} ב־${templatesWith('conditional')} תבניות`,
     `* מאפיינים עם כמה יעדים אפשריים: ${total('ambiguous')} ב־${templatesWith('ambiguous')} תבניות`,
@@ -465,8 +473,12 @@ export function formatReport(
     .sort((a, b) => b.additions.length - a.additions.length
       || a.title.localeCompare(b.title, 'he'));
   for (const result of detailed) {
-    lines.push(`=== [[${result.title}]] (maps כיום: ${result.currentMaps}) ===`);
-    if (result.additions.length) lines.push(`* תוספות: ${mappingList(result.additions)}`);
+    lines.push(`=== [[${result.title}]] (maps לפני הריצה: ${result.currentMaps}) ===`);
+    if (result.additions.length) {
+      const status = updates?.get(result.title);
+      const label = status === undefined ? 'תוספות' : `לא נוספו (${status})`;
+      lines.push(`* ${status === null ? 'נוספו' : label}: ${mappingList(result.additions)}`);
+    }
     if (result.conditional.length) lines.push(`* מותנים: ${mappingList(result.conditional)}`);
     if (result.ambiguous.length) lines.push(`* דו־משמעיים: ${mappingList(result.ambiguous)}`);
     if (result.missingParam.length) lines.push(`* פרמטר חסר: ${mappingList(result.missingParam)}`);
