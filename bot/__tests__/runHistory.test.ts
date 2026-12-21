@@ -11,6 +11,8 @@ const indexSend = jest.fn<(command: { input: any }) => Promise<any>>();
 const runBotSend = jest.fn<(command: { input: any }) => Promise<any>>();
 const invocationSend = jest.fn<(command: { input: any }) => Promise<any>>();
 const statsSend = jest.fn<(command: { input: any }) => Promise<any>>();
+const cacheSend = jest.fn<(command: { input: any }) => Promise<any>>();
+const summarySend = jest.fn<(command: { input: any }) => Promise<any>>();
 const overviewSend = jest.fn<(command: { input: any }) => Promise<any>>();
 const wait = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
 
@@ -30,6 +32,9 @@ jest.unstable_mockModule('@aws-sdk/client-dynamodb', () => ({
       if (c.input.Item?.runId?.S?.startsWith('!inv#') || c.input.ExpressionAttributeValues?.[':invocations']) {
         return invocationSend(c);
       }
+      if (c.input.ExpressionAttributeValues?.[':summaryKey'] || c.input.Key?.runId?.S?.startsWith('!summary#')) return summarySend(c);
+      if (c.input.TransactItems?.[0]?.Update) return cacheSend(c);
+      if (c.input.TransactItems?.[1]?.Update) return dynamoSend({ input: c.input.TransactItems[0].Put });
       if (c.input.UpdateExpression) return statsSend(c);
       if (c.input.ExpressionAttributeValues?.[':summaryRun']) return overviewSend(c);
       if (c.input.TransactItems) return indexSend(c);
@@ -62,7 +67,8 @@ const {
   findRunActions, publicWikiQuery, visibleActions,
 } = await import('../runHistory/wiki');
 const {
-  indexRun, isActionCursor, loadActions, loadInvocations, loadRunStats, storeActions, updateIndexStats,
+  indexRun, isActionCursor, loadActions, loadPublicActions, loadInvocations,
+  loadRunStats, storeActions, updateIndexStats,
 } = await import('../runHistory/store');
 const { main: view } = await import('../runHistory/view');
 const { default: BaseWikiApi } = await import('../wiki/BaseWikiApi');
@@ -132,6 +138,8 @@ describe('wiki bot run history', () => {
     invocationSend.mockReset().mockResolvedValue({});
     statsSend.mockReset().mockResolvedValue({});
     overviewSend.mockReset().mockResolvedValue({});
+    cacheSend.mockReset().mockResolvedValue({});
+    summarySend.mockReset().mockResolvedValue({});
     wait.mockClear();
     callWiki.mockReset();
     wikiActor.mockClear();
@@ -583,11 +591,128 @@ describe('wiki bot run history', () => {
         },
       });
 
-      const result = await loadRunStats(runId, 'history', [summary]);
+      summarySend.mockResolvedValueOnce({ Items: [{ stats: { S: JSON.stringify(summary.stats) } }] });
+      const result = await loadRunStats(runId, 'history');
 
       expect({ result, calls: overviewSend.mock.calls.length }).toStrictEqual({
         result: { stats: summary.stats, partial: false }, calls: 0,
       });
+    });
+
+    it('persists public details and missing revisions, then loads without contacting Wikimedia', async () => {
+      const missing = { ...edit, id: 82 };
+      await storeActions(runId, [edit, missing], 'history');
+      const item = dynamoSend.mock.calls[0][0].input.Item;
+      dynamoSend.mockResolvedValueOnce({ Items: [item] });
+      fetchWiki.mockResolvedValueOnce(json({
+        query: {
+          pages: [{
+            title: 'Page',
+            pageid: 7,
+            revisions: [{
+              revid: 81, parentid: 80, size: 9, comment: 'Change',
+            }],
+          }],
+        },
+      })).mockResolvedValueOnce(json({
+        query: { pages: [{ revisions: [{ revid: 80, size: 12 }] }] },
+      }));
+      const first = await loadPublicActions(runId, undefined, 'history', visibleActions);
+
+      expect({ visible: first.visible, parents: new URL(String(fetchWiki.mock.calls[1][0])).searchParams.get('revids') }).toMatchObject({
+        visible: [{
+          id: 81, oldSize: 12, sizeDiff: -3, estimated: false,
+        }],
+        parents: '80',
+      });
+
+      const update = cacheSend.mock.calls[0][0].input.TransactItems[0].Update;
+      const cached = { ...item, publicDetails: update.ExpressionAttributeValues[':details'] };
+      dynamoSend.mockResolvedValueOnce({ Items: [cached] });
+
+      const loaded = await loadPublicActions(runId, undefined, 'history', visibleActions);
+
+      expect(JSON.stringify(loaded)).toBe(JSON.stringify(first));
+      expect([fetchWiki.mock.calls.length, cacheSend.mock.calls.length]).toStrictEqual([2, 1]);
+
+      summarySend.mockResolvedValueOnce({ Items: [{ version: { N: '2' } }] });
+      overviewSend.mockResolvedValueOnce({ Items: [cached] });
+      const result = await loadRunStats(runId, 'history');
+
+      expect({
+        stats: result.stats, condition: summarySend.mock.calls.at(-1)?.[0].input.ConditionExpression,
+      }).toMatchObject({
+        stats: { edits: 2, editsWithSize: 1, bytesRemoved: 3 }, condition: '#version = :version',
+      });
+
+      summarySend.mockResolvedValueOnce({ Items: [{ stats: { S: JSON.stringify(result.stats) } }] });
+      const again = await loadRunStats(runId, 'history');
+
+      expect({ again, calls: overviewSend.mock.calls.length }).toStrictEqual({ again: result, calls: 1 });
+    });
+
+    it('does not cache temporary Wiki failures and tolerates a concurrent cache fill', async () => {
+      const item = { action: { S: cursor } };
+      dynamoSend.mockResolvedValue({ Items: [item] });
+      fetchWiki.mockRejectedValueOnce(new Error('temporary'));
+
+      await expect(loadPublicActions(runId, undefined, 'history', visibleActions)).rejects.toThrow('temporary');
+      expect(cacheSend).not.toHaveBeenCalled();
+
+      fetchWiki.mockImplementation(async () => json({ query: {} }));
+      cacheSend.mockRejectedValueOnce(new IndexCanceled([{ Code: 'ConditionalCheckFailed' }]));
+
+      await expect(loadPublicActions(runId, undefined, 'history', visibleActions)).resolves.toMatchObject({ visible: [] });
+
+      cacheSend.mockRejectedValueOnce(new Error('write failure'));
+
+      await expect(loadPublicActions(runId, undefined, 'history', visibleActions)).rejects.toThrow('write failure');
+    });
+
+    it('does not cache stale aggregates when a writer invalidates the summary during a scan', async () => {
+      overviewSend.mockResolvedValue({ Items: [{ action: { S: cursor } }] });
+      summarySend.mockResolvedValueOnce({}).mockRejectedValueOnce(new IndexCanceled());
+
+      await expect(loadRunStats(runId, 'history')).resolves.toMatchObject({ partial: true });
+
+      summarySend.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('write failure'));
+
+      await expect(loadRunStats(runId, 'history')).rejects.toThrow('write failure');
+    });
+
+    it('keeps an estimated delta when the parent is unavailable and derives old size from a recorded exact delta', async () => {
+      fetchWiki.mockResolvedValueOnce(json({
+        query: {
+          pages: [{
+            title: 'Page',
+            revisions: [
+              {
+                revid: 81, parentid: 80, size: 10, comment: '',
+              },
+              {
+                revid: 82, parentid: 79, size: 10, comment: '',
+              },
+            ],
+          }],
+        },
+      })).mockResolvedValueOnce(json({}));
+      const actions = await visibleActions([
+        { ...edit, sizeDiff: 5, estimated: true },
+        { ...edit, id: 82, sizeDiff: 2 },
+      ]);
+
+      expect(actions).toMatchObject([
+        { oldSize: undefined, sizeDiff: 5, estimated: true },
+        { oldSize: 8, sizeDiff: 2, estimated: false },
+      ]);
+    });
+
+    it('marks the run summary partial when an aggregate write races with an action write', async () => {
+      overviewSend.mockResolvedValueOnce({ Items: [{ action: { S: cursor } }] });
+      summarySend.mockResolvedValueOnce({}).mockRejectedValueOnce(new IndexCanceled());
+      const response = await view(urlEvent);
+
+      expect(response.body).toContain('הסיכום עשוי להיות חלקי');
     });
 
     it('keeps distinct invocation records and deduplicates the logical run across repeated IDs', async () => {
@@ -619,10 +744,12 @@ describe('wiki bot run history', () => {
       expect(statsSend.mock.calls.at(-1)?.[0].input.UpdateExpression).toContain('REMOVE #stats');
 
       invocationSend.mockResolvedValueOnce({ Items: invocations });
-      const records = await loadInvocations(runId, 'history');
+
+      await loadInvocations(runId, 'history');
+
       overviewSend.mockResolvedValueOnce({ Items: dynamoSend.mock.calls.map(([{ input }]) => input.Item) });
 
-      await expect(loadRunStats(runId, 'history', records)).resolves.toMatchObject({
+      await expect(loadRunStats(runId, 'history')).resolves.toMatchObject({
         stats: {
           edits: 2, creations: 2, pages: 1, bytesAdded: 4,
         },
@@ -764,7 +891,7 @@ describe('wiki bot run history', () => {
         .toMatchObject({ unprotections: 1, bytesRemoved: 28, estimatedSizes: 0 });
     });
 
-    it('renders a run with multiple invocation statuses, estimates, and a bounded partial summary', async () => {
+    it('renders a run with multiple invocation statuses, estimates, and an unbounded summary', async () => {
       const actions = [
         {
           ...edit, id: 81, pageId: 1, sizeDiff: 5, estimated: true,
@@ -834,11 +961,11 @@ describe('wiki bot run history', () => {
       const result = await view(urlEvent);
 
       const snippets = [
-        'סיכום חלקי', 'לפחות', 'כולל אומדנים', 'טרם תועד סיום', 'נכשלה', 'משנית', 'Summary', '≈+5', '2027-01-01',
+        'לפחות', 'כולל אומדנים', 'טרם תועד סיום', 'נכשלה', 'משנית', 'Summary', '≈+5', '2027-01-01',
       ];
 
       expect(snippets.filter((snippet) => !result.body.includes(snippet))).toStrictEqual([]);
-      expect(overviewSend).toHaveBeenCalledTimes(2);
+      expect(overviewSend).toHaveBeenCalledTimes(3);
     });
 
     it('renders a complete single-invocation summary and a compact index summary', async () => {
@@ -852,6 +979,7 @@ describe('wiki bot run history', () => {
           },
         }],
       });
+      summarySend.mockResolvedValueOnce({ Items: [{ stats: { S: JSON.stringify(stats) } }] });
       const page = await view(urlEvent);
 
       expect(page.body).toContain('דפים ייחודיים שנערכו');

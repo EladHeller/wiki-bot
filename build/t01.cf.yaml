@@ -816,6 +816,7 @@ Resources:
                 dynamodb:LeadingKeys:
                   - '!runs'
                   - '!bot#*'
+                  - '!summary#*'
 
   RunHistoryViewerRole:
     Type: AWS::IAM::Role
@@ -830,12 +831,14 @@ Resources:
       ManagedPolicyArns:
         - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
       Policies:
-        - PolicyName: read-run-history
+        - PolicyName: view-run-history
           PolicyDocument:
             Version: 2012-10-17
             Statement:
               - Effect: Allow
-                Action: dynamodb:Query
+                Action:
+                  - dynamodb:Query
+                  - dynamodb:UpdateItem
                 Resource: !GetAtt RunHistoryTable.Arn
 
   RunHistoryViewer:

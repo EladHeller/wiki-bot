@@ -4,8 +4,10 @@ import {
   DynamoDBClient, PutItemCommand, QueryCommand, TransactWriteItemsCommand, TransactionCanceledException,
   UpdateItemCommand, ConditionalCheckFailedException, type AttributeValue,
 } from '@aws-sdk/client-dynamodb';
-import type { ActionReference } from './wiki';
-import { summarize, type Invocation, type RunStats } from './stats';
+import type { ActionReference, PublicAction } from './wiki';
+import {
+  actionIdentity, summarize, type Invocation, type RunStats,
+} from './stats';
 
 const dynamo = new DynamoDBClient({ region: process.env.RUN_HISTORY_REGION });
 export const historyBatchSize = 25;
@@ -33,6 +35,15 @@ function actionFromKey(key: string): ActionReference {
   };
 }
 
+const summaryKey = (runId: string) => ({ runId: { S: `!summary#${runId}` }, action: { S: 'stats' } });
+const invalidateSummary = (runId: string, tableName: string) => ({
+  TableName: tableName,
+  Key: summaryKey(runId),
+  UpdateExpression: 'REMOVE #stats ADD #version :one',
+  ExpressionAttributeNames: { '#stats': 'stats', '#version': 'version' },
+  ExpressionAttributeValues: { ':one': { N: '1' } },
+});
+
 export async function storeActions(
   runId: string,
   actions: ActionReference[],
@@ -50,29 +61,62 @@ export async function storeActions(
     const details = batch.map((key) => byKey.get(key));
     const timestamp = batch[0].split('#')[0];
     const timeout = AbortSignal.timeout(5_000);
-    await dynamo.send(new PutItemCommand({
-      TableName: tableName,
-      Item: {
-        runId: { S: runId },
-        action: { S: `${timestamp}#batch#${randomUUID()}` },
-        actions: { B: deflateRawSync(batch.join('\n')) },
-        ...(details.some((detail) => Object.keys(detail as object).length) && {
-          details: { B: deflateRawSync(JSON.stringify(details)) },
-        }),
-        ...(botName && { botName: { S: botName } }),
-      },
+    await dynamo.send(new TransactWriteItemsCommand({
+      TransactItems: [{
+        Put: {
+          TableName: tableName,
+          Item: {
+            runId: { S: runId },
+            action: { S: `${timestamp}#batch#${randomUUID()}` },
+            actions: { B: deflateRawSync(batch.join('\n')) },
+            ...(details.some((detail) => Object.keys(detail as object).length) && {
+              details: { B: deflateRawSync(JSON.stringify(details)) },
+            }),
+            ...(botName && { botName: { S: botName } }),
+          },
+        },
+      }, { Update: invalidateSummary(runId, tableName) }],
     }), { abortSignal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   }
+}
+
+function unpackPublic(item: Record<string, AttributeValue>): (PublicAction | null)[] | undefined {
+  return item.publicDetails?.B ? JSON.parse(inflateRawSync(item.publicDetails.B).toString()) : undefined;
 }
 
 function unpackActions(item: Record<string, AttributeValue>): ActionReference[] {
   const keys = item.actions?.B ? inflateRawSync(item.actions.B).toString().split('\n') : [String(item.action.S)];
   const details: Partial<ActionReference>[] = item.details?.B
     ? JSON.parse(inflateRawSync(item.details.B).toString()) : [];
-  return keys.map((key, index) => ({ ...details[index], ...actionFromKey(key) }));
+  const cached = unpackPublic(item);
+  return keys.map((key, index) => ({ ...details[index], ...cached?.[index], ...actionFromKey(key) }));
 }
 
-export async function loadActions(runId: string, cursor: string | undefined, tableName: string) {
+async function cacheBatch(
+  runId: string,
+  tableName: string,
+  item: Record<string, AttributeValue>,
+  actions: (PublicAction | null)[],
+) {
+  try {
+    await dynamo.send(new TransactWriteItemsCommand({
+      TransactItems: [{
+        Update: {
+          TableName: tableName,
+          Key: { runId: { S: runId }, action: item.action },
+          UpdateExpression: 'SET publicDetails = :details',
+          ConditionExpression: 'attribute_exists(runId) AND attribute_not_exists(publicDetails)',
+          ExpressionAttributeValues: { ':details': { B: deflateRawSync(JSON.stringify(actions)) } },
+        },
+      }, { Update: invalidateSummary(runId, tableName) }],
+    }));
+  } catch (error) {
+    if (!(error instanceof TransactionCanceledException)
+      || error.CancellationReasons?.[0]?.Code !== 'ConditionalCheckFailed') throw error;
+  }
+}
+
+async function loadActionPage(runId: string, cursor: string | undefined, tableName: string) {
   const key = { S: runId };
   const result = await dynamo.send(new QueryCommand({
     TableName: tableName,
@@ -81,19 +125,58 @@ export async function loadActions(runId: string, cursor: string | undefined, tab
     ExclusiveStartKey: cursor ? { runId: key, action: { S: cursor } } : undefined,
     ScanIndexForward: false,
     Limit: pageSize,
+    ConsistentRead: true,
   }));
   const actions: ActionReference[] = [];
+  const items: Record<string, AttributeValue>[] = [];
   let lastKey: string | undefined;
   let botName: string | undefined;
   for (const item of result.Items ?? []) {
     const actionKey = String(item.action.S);
     const batch = unpackActions(item);
-    if (actions.length + batch.length > pageSize) return { actions, botName, next: lastKey };
+    if (actions.length + batch.length > pageSize) {
+      return {
+        actions, items, botName, next: lastKey,
+      };
+    }
     actions.push(...batch);
+    items.push(item);
     botName ??= item.botName?.S;
     lastKey = actionKey;
   }
-  return { actions, botName, next: result.LastEvaluatedKey?.action.S };
+  return {
+    actions, items, botName, next: result.LastEvaluatedKey?.action.S,
+  };
+}
+
+export async function loadActions(runId: string, cursor: string | undefined, tableName: string) {
+  const { actions, botName, next } = await loadActionPage(runId, cursor, tableName);
+  return { actions, botName, next };
+}
+
+export async function loadPublicActions(
+  runId: string,
+  cursor: string | undefined,
+  tableName: string,
+  fetchActions: (actions: ActionReference[]) => Promise<PublicAction[]>,
+) {
+  const { items, botName, next } = await loadActionPage(runId, cursor, tableName);
+  const missing = items.filter((item) => !item.publicDetails?.B);
+  const known = new Map<string, PublicAction | null>();
+  items.forEach((item) => {
+    const cached = unpackPublic(item);
+    if (cached) unpackActions(item).forEach((action, index) => known.set(actionIdentity(action), cached[index]));
+  });
+  const unresolved = missing.flatMap(unpackActions).filter((action) => !known.has(actionIdentity(action)));
+  const fresh = await fetchActions(unresolved);
+  fresh.forEach((action) => known.set(actionIdentity(action), action));
+  for (const item of missing) {
+    const publicDetails = unpackActions(item).map((action) => known.get(actionIdentity(action)) ?? null);
+    await cacheBatch(runId, tableName, item, publicDetails);
+  }
+  const visible = [...known.values()].filter((action): action is PublicAction => action !== null)
+    .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  return { visible, botName, next };
 }
 
 const runIndexKey = (id: string) => ({ S: `id#${id}` });
@@ -224,31 +307,50 @@ export async function loadInvocations(runId: string, tableName: string) {
   return invocations.sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id));
 }
 
-export async function loadRunStats(runId: string, tableName: string, invocations: Invocation[]) {
-  const [only] = invocations;
-  if (invocations.length === 1 && only.ownsIndex && only.stats && !only.historyFailures) {
-    return { stats: only.stats, partial: false };
-  }
+export async function loadRunStats(runId: string, tableName: string) {
+  const key = summaryKey(runId);
+  const cached = await dynamo.send(new QueryCommand({
+    TableName: tableName,
+    KeyConditionExpression: 'runId = :summaryKey',
+    ExpressionAttributeValues: { ':summaryKey': key.runId },
+    ConsistentRead: true,
+  }));
+  const item = cached.Items?.[0];
+  if (item?.stats?.S) return { stats: JSON.parse(item.stats.S) as RunStats, partial: false };
   const actions: ActionReference[] = [];
   let cursor: Record<string, AttributeValue> | undefined;
-  const maxBatches = 160;
-  let remaining = maxBatches;
   do {
     const result = await dynamo.send(new QueryCommand({
       TableName: tableName,
       KeyConditionExpression: 'runId = :summaryRun',
       ExpressionAttributeValues: { ':summaryRun': { S: runId } },
       ExclusiveStartKey: cursor,
-      Limit: Math.min(remaining, 80),
-      ConsistentRead: false,
+      Limit: 80,
+      ConsistentRead: true,
       ScanIndexForward: false,
     }));
-    const items = result.Items ?? [];
-    actions.push(...items.flatMap(unpackActions));
-    remaining -= Math.max(1, items.length);
+    actions.push(...(result.Items ?? []).flatMap(unpackActions));
     cursor = result.LastEvaluatedKey;
-  } while (cursor && remaining > 0);
-  return { stats: summarize(actions), partial: Boolean(cursor) };
+  } while (cursor);
+  const stats = summarize(actions);
+  if (!actions.length) return { stats, partial: false };
+  try {
+    await dynamo.send(new UpdateItemCommand({
+      TableName: tableName,
+      Key: key,
+      UpdateExpression: 'SET #stats = :stats',
+      ConditionExpression: item?.version?.N ? '#version = :version' : 'attribute_not_exists(#version)',
+      ExpressionAttributeNames: { '#stats': 'stats', '#version': 'version' },
+      ExpressionAttributeValues: {
+        ':stats': { S: JSON.stringify(stats) },
+        ...(item?.version?.N && { ':version': item.version }),
+      },
+    }));
+  } catch (error) {
+    if (!(error instanceof ConditionalCheckFailedException)) throw error;
+    return { stats, partial: true };
+  }
+  return { stats, partial: false };
 }
 
 export async function updateIndexStats(
