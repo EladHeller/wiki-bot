@@ -151,32 +151,9 @@ describe('templateData edits', () => {
     expect(api.edit).not.toHaveBeenCalled();
   });
 
-  it('updates a recognized local documentation page using its own revision', async () => {
+  it('leaves TemplateData on a documentation subpage report-only', async () => {
     const api = mockApi();
     const documented = '{{תבנית מידע}}<noinclude>{{תיעוד/תבנית מידע|סוף}}</noinclude>';
-    const docTitle = `${title}/תיעוד`;
-    api.getPage.mockResolvedValueOnce(page(documented) as never)
-      .mockResolvedValueOnce({ title: docTitle, revisions: [{ revid: 13, slots: { main: { '*': original } } }] } as never);
-
-    await expect(applySafeAdditions(api, analysis, documented, data, remaining)).resolves.toBeNull();
-    expect(api.getPage).toHaveBeenCalledWith(docTitle);
-    expect(api.edit).toHaveBeenCalledWith(docTitle, expect.any(String), expect.stringContaining('"P17": "מדינה"'), 13);
-  });
-
-  it.each([
-    {}, { ...page(original), missing: '' }, page(''),
-  ])('does not edit a missing or unreadable documentation page', async (docPage) => {
-    const api = mockApi();
-    const documented = '{{תבנית מידע}}<noinclude>{{תיעוד}}</noinclude>';
-    api.getPage.mockResolvedValueOnce(page(documented) as never).mockResolvedValueOnce(docPage as never);
-
-    await expect(applySafeAdditions(api, analysis, documented, data, remaining)).resolves.toContain('לא נמצא');
-    expect(api.edit).not.toHaveBeenCalled();
-  });
-
-  it('does not edit a custom documentation target or a source without TemplateData', async () => {
-    const api = mockApi();
-    const documented = '{{{מדינה|}}}{{תיעוד|תבנית:תיעוד משותף}}';
     api.getPage.mockResolvedValue(page(documented) as never);
 
     await expect(applySafeAdditions(api, analysis, documented, data, remaining)).resolves.toContain('לא נמצא');
