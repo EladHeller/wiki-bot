@@ -1541,6 +1541,7 @@ describe('wiki bot run history', () => {
       ]);
       expect(doc.querySelector('.action-detail')?.textContent).toContain('[[ : ]] [[לא סגור <script>alert(1)</script>');
       expect(doc.querySelectorAll('.action-detail img, .action-detail script')).toHaveLength(0);
+
       dom.window.close();
 
       expect(fetchWiki).toHaveBeenCalledTimes(2);
