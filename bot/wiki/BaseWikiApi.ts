@@ -6,6 +6,8 @@ import { baseLogin, getToken as getWikiToken } from './wikiLogin';
 import { IBaseWikiApi, WikiApiConfig } from '../types';
 import { logger } from '../utilities/logger';
 import trackWrite from '../runHistory/trackWrite';
+import trackRead from '../runHistory/trackRead';
+import { currentRun } from '../runHistory/identity';
 
 const wikiBaseUrl = process.env.BASE_URL;
 
@@ -81,17 +83,21 @@ export default function BaseWikiApi(apiConfig: Partial<WikiApiConfig>): IBaseWik
   }
 
   async function request(path: string, method?: string, data?: Record<string, any>, retryCount = 0): Promise<any> {
+    let tracked: ReturnType<typeof trackWrite>;
+    const writer = currentRun()?.writer;
     try {
       if (!token) {
         await login();
       }
+      const read = trackRead(config.baseUrl, path, method);
       const queryDetails: Record<string, any> = {
-        url: config.baseUrl + path,
+        url: config.baseUrl + (read?.path ?? path),
         method: method ?? 'GET',
       };
-      const tracked = trackWrite(config.baseUrl, path, method, data, getUsername);
+      tracked = trackWrite(config.baseUrl, path, method, data, getUsername);
       if (data) queryDetails.data = tracked?.params ?? data;
 
+      writer?.requested();
       const result = await client(queryDetails);
 
       if (result.data.error) {
@@ -99,6 +105,7 @@ export default function BaseWikiApi(apiConfig: Partial<WikiApiConfig>): IBaseWik
         throw new Error(`Failed to ${method?.toUpperCase() === 'GET' ? 'get data' : 'perform action'}`);
       }
       tracked?.recordResult(result.data);
+      read?.record(result.data);
       if (result.data.warnings) {
         logger.logWarning(result.data.warnings);
       }
@@ -109,6 +116,7 @@ export default function BaseWikiApi(apiConfig: Partial<WikiApiConfig>): IBaseWik
         await new Promise((resolve) => { setTimeout(resolve, 500); });
         return request(path, method, data, retryCount + 1);
       }
+      if (tracked) writer?.writeFailed();
       const error = e.message || e.data || e.toString();
       logger.logError(JSON.stringify(error, null, 2));
       throw new Error('Failed to perform action');

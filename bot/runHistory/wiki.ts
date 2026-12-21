@@ -1,20 +1,42 @@
 import { setTimeout } from 'node:timers/promises';
-import { isWikiHost, summaryRunId } from './identity';
+import { isWikiHost, summaryRunId, withoutRunMarker } from './identity';
+import { uniqueActions } from './stats';
 
 export type ActionReference = {
   wiki: string;
   kind: 'edit' | 'log';
   id: number;
   timestamp: string;
+  pageId?: number;
+  operation?: 'create' | 'protect' | 'unprotect' | 'delete' | 'move';
+  oldSize?: number;
+  sizeDiff?: number;
+  estimated?: boolean;
 };
 
 export type PublicAction = ActionReference & {
   title: string;
   label: string;
+  summary: string;
+  size?: number;
+  minor?: boolean;
+  details?: string[];
 };
 
 type WikiEntry = {
   revid?: number;
+  parentid?: number;
+  pageid?: number;
+  size?: number;
+  sizediff?: number;
+  new?: boolean;
+  minor?: boolean;
+  texthidden?: boolean;
+  actionhidden?: boolean;
+  params?: {
+    target_title?: string;
+    details?: { type?: string; level?: string; expiry?: string }[];
+  };
   logid?: number;
   timestamp: string;
   title?: string;
@@ -25,7 +47,11 @@ type WikiEntry = {
 };
 
 type WikiQuery = {
-  query?: { pages?: { title: string; revisions?: WikiEntry[] }[]; usercontribs?: WikiEntry[]; logevents?: WikiEntry[] };
+  query?: {
+    pages?: { title: string; pageid?: number; revisions?: WikiEntry[] }[];
+    usercontribs?: WikiEntry[];
+    logevents?: WikiEntry[];
+  };
   continue?: Record<string, string>;
   error?: { code: string };
 };
@@ -67,6 +93,20 @@ function matchingEntries<T extends WikiEntry>(entries: T[], match: ActionMatch) 
   });
 }
 
+function entryMetadata(kind: ActionReference['kind'], entry: WikiEntry): Partial<ActionReference> {
+  if (entry.actionhidden || entry.texthidden) return {};
+  const creation = entry.new || entry.parentid === 0 ? 'create' : undefined;
+  const operation = kind === 'edit' ? creation : (['protect', 'unprotect', 'delete', 'move'] as const).find(
+    (type) => type === entry.action
+      || (type === 'protect' && entry.type === 'protect' && entry.action !== 'unprotect'),
+  );
+  return {
+    ...(entry.pageid && { pageId: entry.pageid }),
+    ...(operation && { operation }),
+    ...(typeof entry.sizediff === 'number' && { sizeDiff: entry.sizediff }),
+  };
+}
+
 export async function findRunActions(lookup: {
   wiki: string;
   kind: ActionReference['kind'];
@@ -89,7 +129,7 @@ export async function findRunActions(lookup: {
     [`${prefix}start`]: new Date(started - 5_000).toISOString(),
     [`${prefix}end`]: new Date(finished + 5_000).toISOString(),
     [`${prefix}limit`]: '100',
-    [`${prefix}prop`]: 'ids|title|timestamp|comment',
+    [`${prefix}prop`]: kind === 'edit' ? 'ids|title|timestamp|comment|size|sizediff|flags' : 'ids|title|timestamp|comment|type',
     ...(logType && { letype: logType }),
   };
   for (const delay of [0, 1_000]) {
@@ -106,12 +146,29 @@ export async function findRunActions(lookup: {
     } while (continuation);
     const matched = matchingEntries(entries, match);
     if (matched.length) {
-      return matched.map(({ id, timestamp }) => ({
-        wiki, kind, id, timestamp,
+      return matched.map((entry) => ({
+        wiki,
+        kind,
+        id: entry.id,
+        timestamp: entry.timestamp,
+        ...entryMetadata(kind, entry),
       }));
     }
   }
   return [];
+}
+
+function actionDetails(entry: WikiEntry): string[] {
+  const details: string[] = [];
+  if (typeof entry.params?.target_title === 'string') details.push(`יעד: ${entry.params.target_title}`);
+  if (Array.isArray(entry.params?.details)) {
+    entry.params.details.forEach(({ type, level, expiry }) => {
+      if (type && level) {
+        details.push(`${type}: ${level}${expiry ? ` · תפוגה: ${expiry === 'infinity' ? 'ללא הגבלה' : expiry}` : ''}`);
+      }
+    });
+  }
+  return details;
 }
 
 const logLabels: Record<string, string> = {
@@ -122,26 +179,46 @@ async function publicActionsForGroup(group: ActionReference[]): Promise<PublicAc
   const { wiki, kind } = group[0];
   const ids = group.map(({ id }) => id).join('|');
   const result = kind === 'edit'
-    ? await publicWikiQuery(wiki, { revids: ids, prop: 'revisions', rvprop: 'ids|comment' })
+    ? await publicWikiQuery(wiki, { revids: ids, prop: 'revisions', rvprop: 'ids|comment|size|flags' })
     : await publicWikiQuery(wiki, {
-      list: 'logevents', leids: ids, lelimit: 'max', leprop: 'ids|title|type|comment',
+      list: 'logevents', leids: ids, lelimit: 'max', leprop: 'ids|title|type|comment|details',
     });
   const entries = kind === 'edit'
-    ? (result.query?.pages ?? []).flatMap(({ title, revisions }) => (
-      (revisions ?? []).map((revision) => ({ ...revision, title }))
+    ? (result.query?.pages ?? []).flatMap(({ title, pageid, revisions }) => (
+      (revisions ?? []).map((revision) => ({ ...revision, title, pageid }))
     ))
     : (result.query?.logevents ?? []);
   const byId = new Map(entries.map((entry) => [entryId(kind, entry), entry]));
   return group.flatMap((action): PublicAction[] => {
     const entry = byId.get(action.id);
-    if (!entry?.title || entry.comment === undefined || entry.commenthidden) return [];
-    const label = kind === 'edit' ? 'עריכה' : logLabels[entry.action ?? ''] ?? logLabels[entry.type ?? ''] ?? 'פעולת יומן';
-    return [{ ...action, title: entry.title, label }];
+    if (!entry?.title || entry.comment === undefined || entry.commenthidden || entry.actionhidden) return [];
+    const metadata = entryMetadata(kind, entry);
+    const creation = kind === 'edit' && (entry.parentid === 0 || action.operation === 'create');
+    const editLabel = creation ? 'יצירה' : 'עריכה';
+    const label = kind === 'edit' ? editLabel
+      : logLabels[entry.action ?? ''] ?? logLabels[entry.type ?? ''] ?? 'פעולת יומן';
+    const parent = byId.get(entry.parentid);
+    const previousSize = creation ? 0 : action.oldSize ?? (parent?.texthidden ? undefined : parent?.size);
+    const size = entry.texthidden ? undefined : entry.size;
+    const exactSizeDiff = size !== undefined && previousSize !== undefined ? size - previousSize : undefined;
+    const sizeDiff = entry.texthidden ? undefined : exactSizeDiff ?? action.sizeDiff;
+    return [{
+      ...action,
+      ...metadata,
+      title: entry.title,
+      label,
+      summary: withoutRunMarker(entry.comment),
+      size,
+      sizeDiff,
+      estimated: sizeDiff !== undefined && exactSizeDiff === undefined ? action.estimated : false,
+      minor: entry.minor,
+      details: kind === 'log' ? actionDetails(entry) : undefined,
+    }];
   });
 }
 
 export async function visibleActions(actions: ActionReference[]): Promise<PublicAction[]> {
-  const grouped = Map.groupBy(actions, ({ wiki, kind }) => `${wiki}/${kind}`);
+  const grouped = Map.groupBy(uniqueActions(actions), ({ wiki, kind }) => `${wiki}/${kind}`);
   const results = await Promise.all(Array.from(grouped.values(), publicActionsForGroup));
   return results.flat().sort((a, b) => b.timestamp.localeCompare(a.timestamp));
 }

@@ -161,6 +161,27 @@ History failures are logged without failing the bot. An interrupted invocation c
 The writer adds a run to the index after storing its first action batch. Reusing a run ID preserves its original
 index entry. Listing runs queries the same table in date order.
 
+Each invocation has a separate random identity and summary record, including its start/finish times,
+recorded writes, status, wiki-client requests, unsuccessful writes and no-change results. Invocations without
+actions are not indexed. An invocation interrupted before its final summary remains without a recorded
+finish time. The status describes whether the callback returned or threw, not whether all its internal work succeeded.
+
+Action batches keep their original reference format and may contain compressed numeric metadata (page ID,
+action type, old revision size and estimated size change). No page content, title or edit summary is persisted.
+Revision reads that already request content also request the revision size, without another MediaWiki request.
+The viewer can calculate the exact delta when the old size is known and MediaWiki returns the new size. Otherwise
+an estimated delta is marked as such or omitted. Aggregates use available recorded deltas, including estimates.
+Public action details still require a live visibility check.
+
+A completed single-invocation run has a precomputed summary in both run indexes and on its detail page.
+When the run ID is reused, the first invocation's index summary is invalidated rather than presenting stale totals.
+The detail page deduplicates the recorded actions by wiki, type and ID when reading historical or reused runs;
+scans are capped at 160 stored batches and a truncated summary is explicitly marked partial.
+The summary counts recorded actions, including actions that may no longer be publicly visible.
+The number of distinct edited pages and size totals are labelled with their coverage.
+No new AWS resources or capacity changes are required; the additional writes are small invocation records and
+index summary updates, in addition to the existing compressed action batches.
+
 Run pages link to the global index and, when the bot can be identified, to its own run page. They show up to
 50 actions per page, including edits to the bot's diagnostic log. The viewer checks the wiki's public API
 for current visibility. Purges and dry runs do not add history entries on their own.
