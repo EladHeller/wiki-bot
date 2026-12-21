@@ -57,8 +57,9 @@ The report separates safe additions from cases that need a human decision:
 
 The bot adds only safe, previously absent mappings, by editing the single existing inline
 TemplateData block in the template's source. It verifies the source still matches the analyzed
-version, the raw Wikidata maps agree with the API, and the target parameters exist. It preserves
-other source text and uses the current base revision for edits. Missing or indirect TemplateData,
+version, parameter names, aliases and raw Wikidata maps agree with the API, and the target
+parameters exist. It preserves other source text and uses the current base revision for edits.
+Missing or indirect TemplateData,
 changed pages, malformed data, and failed or deferred edits remain in the report with reasons.
 All other classifications are report-only; existing maps are never overwritten or deleted.
 

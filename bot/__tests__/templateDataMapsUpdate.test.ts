@@ -71,7 +71,7 @@ describe('safe TemplateData source updates', () => {
     'null', '{}', '{"params":[]}', '{"params":{},"maps":[]}', '{"params":{},"maps":{"wikidata":[]}}',
     '{"params":{"מדינה":{}},"maps":null}', '{"params":{"מדינה":{}},"maps":{"wikidata":null}}',
   ])('rejects unsupported JSON shapes: %s', (json) => {
-    expect(addMappingsToSource(source(json), { params }, [addition])).toHaveProperty('reason');
+    expect(addMappingsToSource(source(json), { params: { מדינה: {} } }, [addition])).toHaveProperty('reason');
   });
 
   it('does not change conflicts, missing params, unsafe mappings or stale API data', () => {
@@ -83,6 +83,23 @@ describe('safe TemplateData source updates', () => {
 
   it('accepts a valid block following an unrelated inert tag', () => {
     expect(addMappingsToSource(`<pre>example</pre>${original}`, data, [addition])).toHaveProperty('content');
+  });
+
+  it('requires the raw parameter names and aliases to agree with the API', () => {
+    expect(addMappingsToSource(original, { ...data, params: undefined }, [addition])).toHaveProperty('reason');
+    expect(addMappingsToSource(original, { ...data, params: { מדינה: { aliases: ['ארץ'] }, עיר: {} } }, [addition]))
+      .toHaveProperty('reason');
+    expect(addMappingsToSource(original, { ...data, params: { מדינה: {}, עיר: {}, אחר: {} } }, [addition]))
+      .toHaveProperty('reason');
+  });
+
+  it('ignores API-normalized parameter metadata other than aliases', () => {
+    const rawParams = { מדינה: { aliases: ['ארץ'] }, עיר: null };
+    const updated = addMappingsToSource(source(JSON.stringify({ params: rawParams })), {
+      params: { מדינה: { aliases: ['ארץ'], label: 'מדינה' }, עיר: {} },
+    }, [addition]);
+
+    expect(updated).toHaveProperty('content');
   });
 
   it('escapes tag-like characters in new JSON values', () => {
@@ -104,7 +121,7 @@ describe('safe TemplateData source updates', () => {
   it('refuses an object location that is not the intended JSON key', () => {
     const json = '{"params":{"מדינה":{}},"maps":{"wikidata":null},"description":{"wikidata":{}}}';
 
-    expect(addMappingsToSource(source(json), { params }, [addition])).toHaveProperty('reason');
+    expect(addMappingsToSource(source(json), { params: { מדינה: {} } }, [addition])).toHaveProperty('reason');
   });
 });
 
@@ -131,6 +148,16 @@ describe('templateData edits', () => {
     api.getPage.mockResolvedValue(page('no templatedata') as never);
 
     await expect(applySafeAdditions(api, analysis, 'no templatedata', data, remaining)).resolves.toContain('לא נמצא');
+    expect(api.edit).not.toHaveBeenCalled();
+  });
+
+  it('leaves TemplateData on a documentation subpage report-only', async () => {
+    const api = mockApi();
+    const documented = '{{תבנית מידע}}<noinclude>{{תיעוד/תבנית מידע|סוף}}</noinclude>';
+    api.getPage.mockResolvedValue(page(documented) as never);
+
+    await expect(applySafeAdditions(api, analysis, documented, data, remaining)).resolves.toContain('לא נמצא');
+    expect(api.getPage).toHaveBeenCalledTimes(1);
     expect(api.edit).not.toHaveBeenCalled();
   });
 

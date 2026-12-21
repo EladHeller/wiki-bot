@@ -16,6 +16,8 @@ type UpdateApi = Pick<IWikiApi, 'getPage' | 'edit'>;
 const isRecord = (value: unknown): value is Record<string, unknown> => (
   value !== null && typeof value === 'object' && !Array.isArray(value)
 );
+const aliases = (params: Record<string, unknown>) => Object.fromEntries(Object.entries(params)
+  .map(([name, definition]) => [name, isRecord(definition) ? definition.aliases ?? [] : []]));
 
 function appendFields(json: string, opening: number, fields: Record<string, unknown>) {
   const before = json.slice(0, opening + 1);
@@ -60,7 +62,8 @@ export function addMappingsToSource(
   }
   const maps = (raw.maps ?? {}) as Record<string, unknown>;
   const wikidata = (maps.wikidata ?? {}) as Record<string, unknown>;
-  if (!isDeepStrictEqual(wikidata, data.maps?.wikidata ?? {})
+  if (!isRecord(data.params) || !isDeepStrictEqual(aliases(raw.params), aliases(data.params))
+    || !isDeepStrictEqual(wikidata, data.maps?.wikidata ?? {})
     || additions.some(({ property, param, kind }) => kind !== 'safe'
       || !Object.hasOwn(raw.params as object, param) || Object.hasOwn(wikidata, property))) {
     return { reason: SOURCE_MISMATCH };

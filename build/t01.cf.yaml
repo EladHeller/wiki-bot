@@ -747,7 +747,7 @@ Resources:
       Handler: dist/maintenance/templateDataMaps/index.main
       Policies:
         - !Ref RecordRunHistoryPolicy
-      Timeout: 300
+      Timeout: 900
       Events:
         Schedule:
           Type: Schedule
