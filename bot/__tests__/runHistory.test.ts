@@ -1505,6 +1505,48 @@ describe('wiki bot run history', () => {
       await expect(visibleActions([edit, log])).resolves.toStrictEqual([]);
     });
 
+    it('renders internal links in edit summaries and log reasons without interpreting HTML', async () => {
+      const logKey = `${time}#${site}#log#13`;
+      dynamoSend.mockResolvedValueOnce({ Items: [{ action: { S: cursor } }, { action: { S: logKey } }] });
+      fetchWiki.mockResolvedValueOnce(json({
+        query: {
+          pages: [{
+            title: 'דף שיחה',
+            revisions: [{
+              revid: edit.id,
+              comment: '[[ויקיפדיה:בוט/בוט ארכוב אוטומטי|בוט ארכוב אוטומטי]]: ארכוב [[דף_אחר]] '
+                + '[[#כותרת סעיף|סעיף]] [[ :קטגוריה:בדיקה#פרק |<img src=x>]] [[ : ]] [[לא סגור '
+                + '<script>alert(1)</script>',
+            }],
+          }],
+        },
+      })).mockResolvedValueOnce(json({
+        query: { logevents: [{ logid: log.id, title: 'Moved', comment: '[[יעד|העברה]] [[כותרת|]]' }] },
+      }));
+      const result = await view(urlEvent);
+      const dom = new JSDOM(result.body);
+      const doc = dom.window.document;
+      const links = [...doc.querySelectorAll('.action-detail a')].map((link) => [
+        link.textContent, decodeURIComponent(String(link.getAttribute('href'))),
+      ]);
+
+      expect(result.statusCode).toBe(200);
+      expect(links).toStrictEqual([
+        ['בוט ארכוב אוטומטי', `https://${site}/wiki/ויקיפדיה:בוט/בוט_ארכוב_אוטומטי`],
+        ['דף אחר', `https://${site}/wiki/דף_אחר`],
+        ['סעיף', `https://${site}/wiki/דף_שיחה#כותרת_סעיף`],
+        ['<img src=x>', `https://${site}/wiki/קטגוריה:בדיקה#פרק`],
+        ['העברה', `https://${site}/wiki/יעד`],
+        ['כותרת', `https://${site}/wiki/כותרת`],
+      ]);
+      expect(doc.querySelector('.action-detail')?.textContent).toContain('[[ : ]] [[לא סגור <script>alert(1)</script>');
+      expect(doc.querySelectorAll('.action-detail img, .action-detail script')).toHaveLength(0);
+
+      dom.window.close();
+
+      expect(fetchWiki).toHaveBeenCalledTimes(2);
+    });
+
     it('renders the bot name, escaped titles, edit and log permalinks, and pagination', async () => {
       const logKey = `${time}#${site}#log#13`;
       dynamoSend.mockResolvedValueOnce({

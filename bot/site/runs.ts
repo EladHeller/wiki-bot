@@ -74,6 +74,27 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => escaped[char]);
 }
 
+function renderSummary(summary: string, host: string, title: string): string {
+  const parts: string[] = [];
+  let from = 0;
+  for (const match of summary.matchAll(/\[\[([^|[\]\r\n]+)(?:\|([^[\]\r\n]*))?\]\]/g)) {
+    const [markup, rawTarget, label] = match;
+    const target = rawTarget.trim().replace(/^:/, '').trim();
+    parts.push(escapeHtml(summary.slice(from, match.index)));
+    if (target) {
+      const [pageTitle, ...section] = target.split('#');
+      const path = encodeURIComponent((pageTitle || title).replaceAll(' ', '_'));
+      const fragment = section.length ? `#${encodeURIComponent(section.join('#').replaceAll(' ', '_'))}` : '';
+      const text = escapeHtml(label || target.replaceAll('_', ' '));
+      parts.push(`<a href="${host}${path}${fragment}">${text}</a>`);
+    } else {
+      parts.push(escapeHtml(markup));
+    }
+    from = match.index + markup.length;
+  }
+  return parts.join('') + escapeHtml(summary.slice(from));
+}
+
 const number = (value: number) => value.toLocaleString('he-IL');
 const date = (timestamp: string) => dateFormat.format(new Date(timestamp));
 const signed = (value: number) => `${({ '-1': '−', 0: '', 1: '+' })[Math.sign(value)]}${number(Math.abs(value))}`;
@@ -86,7 +107,7 @@ function listItem(action: PublicAction) {
   const target = kind === 'edit' ? `Special:Diff/${id}` : `Special:Redirect/logid/${id}`;
   const deltaColor = sizeDiff === undefined ? '' : ({ '-1': 'negative', 0: '', 1: 'positive' })[Math.sign(sizeDiff)];
   const delta = sizeDiff === undefined ? '' : `<bdi class="delta ${deltaColor}" title="${estimated ? 'אומדן' : 'הפרש גודל בבתים'}">${estimated ? '≈' : ''}${signed(sizeDiff)}</bdi>`;
-  const detail = [summary, ...(details ?? [])].filter(Boolean).map(escapeHtml).join(' · ');
+  const detail = [renderSummary(summary, host, title), ...(details ?? []).map(escapeHtml)].filter(Boolean).join(' · ');
   const pageLink = `<a href="${host}${encodeURIComponent(title.replaceAll(' ', '_'))}">לדף</a>`;
   return `<li data-action-key="${escapeHtml(actionIdentity(action))}"><span>${escapeHtml(label)}${minor ? ' · משנית' : ''}</span><div class="action-main"><a class="action-title" href="${host}${target}">${escapeHtml(title)}</a> ${delta}</div>`
     + `${detail ? `<div class="action-detail">${detail}</div>` : ''}<small>${pageLink} · <bdi>${escapeHtml(wiki)}</bdi> · <time datetime="${escapeHtml(timestamp)}">${date(timestamp)}</time>${size === undefined ? '' : ` · ${number(size)} בתים`}</small></li>`;
