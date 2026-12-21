@@ -189,6 +189,21 @@ async function publicActionsForGroup(group: ActionReference[]): Promise<PublicAc
     ))
     : (result.query?.logevents ?? []);
   const byId = new Map(entries.map((entry) => [entryId(kind, entry), entry]));
+  const missingParents = [...new Set(group.flatMap((action) => {
+    const entry = byId.get(action.id);
+    return kind === 'edit' && entry?.title && entry.comment !== undefined && !entry.commenthidden
+      && !entry.actionhidden && !entry.texthidden && entry.parentid && action.oldSize === undefined
+      && !byId.has(entry.parentid) && (action.sizeDiff === undefined || action.estimated)
+      ? [entry.parentid] : [];
+  }))];
+  if (missingParents.length) {
+    const parents = await publicWikiQuery(wiki, {
+      revids: missingParents.join('|'), prop: 'revisions', rvprop: 'ids|size',
+    });
+    parents.query?.pages?.forEach(({ revisions }) => revisions?.forEach((revision) => {
+      byId.set(revision.revid, revision);
+    }));
+  }
   return group.flatMap((action): PublicAction[] => {
     const entry = byId.get(action.id);
     if (!entry?.title || entry.comment === undefined || entry.commenthidden || entry.actionhidden) return [];
@@ -202,6 +217,8 @@ async function publicActionsForGroup(group: ActionReference[]): Promise<PublicAc
     const size = entry.texthidden ? undefined : entry.size;
     const exactSizeDiff = size !== undefined && previousSize !== undefined ? size - previousSize : undefined;
     const sizeDiff = entry.texthidden ? undefined : exactSizeDiff ?? action.sizeDiff;
+    const oldSize = previousSize
+      ?? (size !== undefined && sizeDiff !== undefined && !action.estimated ? size - sizeDiff : undefined);
     return [{
       ...action,
       ...metadata,
@@ -209,8 +226,9 @@ async function publicActionsForGroup(group: ActionReference[]): Promise<PublicAc
       label,
       summary: withoutRunMarker(entry.comment),
       size,
+      oldSize: entry.texthidden ? undefined : oldSize,
       sizeDiff,
-      estimated: sizeDiff !== undefined && exactSizeDiff === undefined ? action.estimated : false,
+      estimated: Boolean(sizeDiff !== undefined && exactSizeDiff === undefined && action.estimated),
       minor: entry.minor,
       details: kind === 'log' ? actionDetails(entry) : undefined,
     }];

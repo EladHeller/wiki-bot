@@ -126,8 +126,7 @@ The index lists the newest runs first and loads older pages as the reader scroll
 
 The deploy workflow discovers the existing public `eladheller.com` Route 53 zone and provisions the
 site's DNS-validated ACM certificate and CloudFront aliases. CloudFront uses the existing Lambda URL
-and forwards pagination cursors without caching run history. The Lambda applies the wiki's current
-visibility rules on each request.
+and forwards pagination cursors without caching run history. The Lambda caches public action details in DynamoDB after their first successful lookup.
 
 To make run pages reachable from MediaWiki edit summaries, create one Toolforge
 tool and run its [shared HTTP redirect container](https://wikitech.wikimedia.org/wiki/Tool:Containers#Redirect_container).
@@ -167,21 +166,22 @@ actions are not indexed. An invocation interrupted before its final summary rema
 finish time. The status describes whether the callback returned or threw, not whether all its internal work succeeded.
 
 Action batches keep their original reference format and may contain compressed numeric metadata (page ID,
-action type, old revision size and estimated size change). No page content, title or edit summary is persisted.
+action type, old revision size and estimated size change). No page content is persisted.
 Revision reads that already request content also request the revision size, without another MediaWiki request.
 The viewer can calculate the exact delta when the old size is known and MediaWiki returns the new size. Otherwise
 an estimated delta is marked as such or omitted. Aggregates use available recorded deltas, including estimates.
-Public action details still require a live visibility check.
+Public titles, summaries, log details and exact revision sizes are saved in the original action batch on first access.
+Missing or hidden actions are cached as unavailable; temporary API errors are not cached. Cached visibility is not rechecked.
 
-A completed single-invocation run has a precomputed summary in both run indexes and on its detail page.
+A completed single-invocation run has a precomputed summary in both run indexes.
 When the run ID is reused, the first invocation's index summary is invalidated rather than presenting stale totals.
-The detail page deduplicates the recorded actions by wiki, type and ID when reading historical or reused runs;
-scans are capped at 160 stored batches and a truncated summary is explicitly marked partial.
+The detail page keeps a versioned summary in DynamoDB for every run. It deduplicates actions by wiki, type and ID,
+reads all batches on a cache miss, and invalidates the summary atomically with new batches or public detail enrichment.
+A concurrent write prevents stale totals from being cached.
 The summary counts recorded actions, including actions that may no longer be publicly visible.
 The number of distinct edited pages and size totals are labelled with their coverage.
-No new AWS resources or capacity changes are required; the additional writes are small invocation records and
-index summary updates, in addition to the existing compressed action batches.
+No new AWS resources are introduced. Transactional writes invalidate a small summary record alongside each batch;
+first access also writes compressed public details and the aggregate. Existing provisioned capacity is unchanged.
 
 Run pages link to the global index and, when the bot can be identified, to its own run page. They show up to
-50 actions per page, including edits to the bot's diagnostic log. The viewer checks the wiki's public API
-for current visibility. Purges and dry runs do not add history entries on their own.
+50 actions per page, including edits to the bot's diagnostic log. The viewer uses cached details when available. Purges and dry runs do not add history entries on their own.

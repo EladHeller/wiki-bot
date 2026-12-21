@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import isBotId from '../runHistory/botId';
 import { isRunId } from '../runHistory/identity';
 import {
-  isActionCursor, loadActions, loadBotDirectory, loadInvocations,
+  isActionCursor, loadPublicActions, loadBotDirectory, loadInvocations,
   loadRunBot, loadRunIndex, loadRunStats, type RunIndexEntry,
 } from '../runHistory/store';
 import { PublicAction, visibleActions } from '../runHistory/wiki';
@@ -144,13 +144,13 @@ function renderStats(stats: RunStats, partial: boolean) {
     ? `<p>${stats.editsWithPage === stats.edits ? '' : 'לפחות '}${number(stats.pages)} דפים ייחודיים שנערכו (${number(stats.editsWithPage)} מתוך ${number(stats.edits)} עריכות עם מזהה דף)</p>` : '';
   const bytes = stats.editsWithSize
     ? `<p>שינוי בגודל: <bdi class="positive">+${number(stats.bytesAdded)}</bdi> · <bdi class="negative">−${number(stats.bytesRemoved)}</bdi> בתים (${number(stats.editsWithSize)} מתוך ${number(stats.edits)} עריכות${stats.estimatedSizes ? ', כולל אומדנים' : ''})</p>` : '';
-  return `<section class="run-summary"><h2>סיכום פעולות שתועדו</h2>${partial ? '<p>סיכום חלקי של הפעולות האחרונות שתועדו בריצה.</p>' : ''}<div class="metrics">${counts(stats)}</div>${pages}${bytes}<small>הספירה כוללת גם פעולות שאינן זמינות כיום להצגה.</small></section>`;
+  return `<section class="run-summary"><h2>סיכום פעולות שתועדו</h2>${partial ? '<p>הריצה השתנתה במהלך החישוב. הסיכום עשוי להיות חלקי.</p>' : ''}<div class="metrics">${counts(stats)}</div>${pages}${bytes}<small>הספירה כוללת גם פעולות שאינן זמינות כיום להצגה.</small></section>`;
 }
 
 async function runOverview(runId: string, tableName: string) {
   try {
     const invocations = await loadInvocations(runId, tableName);
-    const { stats, partial } = await loadRunStats(runId, tableName, invocations);
+    const { stats, partial } = await loadRunStats(runId, tableName);
     return renderStats(stats, partial) + invocationList(invocations);
   } catch (error) {
     logger.logWarning(`Could not load run summary: ${error}`);
@@ -294,9 +294,9 @@ export async function main(event: {
   const tableName = process.env.RUN_HISTORY_TABLE;
   try {
     if (!tableName) throw new Error('Missing RUN_HISTORY_TABLE');
-    const { actions, botName: actionBotName, next } = await loadActions(runId, cursor, tableName);
-    const [visible, { botId, botName, executionId }, overview] = await Promise.all([
-      visibleActions(actions), resolveRunBot(runId, actionBotName, tableName),
+    const { visible, botName: actionBotName, next } = await loadPublicActions(runId, cursor, tableName, visibleActions);
+    const [{ botId, botName, executionId }, overview] = await Promise.all([
+      resolveRunBot(runId, actionBotName, tableName),
       cursor === undefined ? runOverview(runId, tableName) : '',
     ]);
     const botLink = isBotId(botId) ? `<a href="/bots/${encodeURIComponent(botId)}">ריצות הבוט</a>` : '';
