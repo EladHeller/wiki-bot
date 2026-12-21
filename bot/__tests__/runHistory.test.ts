@@ -1,4 +1,4 @@
-import { inflateRawSync } from 'node:zlib';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import {
   afterEach, beforeEach, describe, expect, it, jest,
 } from '@jest/globals';
@@ -649,6 +649,56 @@ describe('wiki bot run history', () => {
       const again = await loadRunStats(runId, 'history');
 
       expect({ again, calls: overviewSend.mock.calls.length }).toStrictEqual({ again: result, calls: 1 });
+    });
+
+    it('corrects previously cached redirect moves and stale summaries without contacting Wikimedia', async () => {
+      const normal = { ...log, operation: 'move' as const };
+      const redirect = { ...log, id: 14 };
+      const other = { ...log, id: 15 };
+      const publicDetails = [
+        { ...other, label: 'פעולת יומן' },
+        { ...redirect, label: 'העברה' },
+        { ...normal, label: 'העברה' },
+      ];
+      await storeActions(runId, [normal, redirect, other], 'history');
+      const item = {
+        ...dynamoSend.mock.calls[0][0].input.Item,
+        publicDetails: { B: deflateRawSync(JSON.stringify(publicDetails)) },
+      };
+      const oldStats = summarize([normal, redirect, other]);
+      dynamoSend.mockResolvedValueOnce({ Items: [item] });
+      summarySend.mockResolvedValueOnce({ Items: [{ stats: { S: JSON.stringify(oldStats) }, version: { N: '3' } }] });
+      overviewSend.mockResolvedValueOnce({ Items: [item] });
+
+      const actions = await loadPublicActions(runId, undefined, 'history', visibleActions);
+      const result = await loadRunStats(runId, 'history');
+
+      expect(actions.visible.map(({ operation }) => operation)).toStrictEqual([undefined, 'move', 'move']);
+      expect(result).toMatchObject({ stats: { moves: 2, otherLogs: 1 }, partial: false });
+
+      const saved = summarySend.mock.calls.at(-1)?.[0].input.ExpressionAttributeValues;
+
+      expect(saved).toMatchObject({ ':schema': { N: '2' }, ':version': { N: '3' } });
+
+      summarySend.mockResolvedValueOnce({ Items: [{ stats: saved[':stats'], statsSchema: saved[':schema'] }] });
+      const again = await loadRunStats(runId, 'history');
+
+      expect({ again, scans: overviewSend.mock.calls.length }).toStrictEqual({ again: result, scans: 1 });
+      expect(fetchWiki).not.toHaveBeenCalled();
+    });
+
+    it('classifies a move over a redirect as a normal move during public lookup', async () => {
+      fetchWiki.mockResolvedValueOnce(json({
+        query: {
+          logevents: [{
+            logid: log.id, title: 'Moved', action: 'move_redir', comment: marker,
+          }],
+        },
+      }));
+      const actions = await visibleActions([log]);
+
+      expect(actions).toMatchObject([{ operation: 'move', label: 'העברה' }]);
+      expect(summarize(actions)).toMatchObject({ moves: 1, otherLogs: 0 });
     });
 
     it('does not cache temporary Wiki failures and tolerates a concurrent cache fill', async () => {
