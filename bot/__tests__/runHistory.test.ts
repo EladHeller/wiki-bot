@@ -9,6 +9,9 @@ const callWiki = jest.fn<(request: any) => Promise<any>>();
 const dynamoSend = jest.fn<(command: { input: any }) => Promise<any>>();
 const indexSend = jest.fn<(command: { input: any }) => Promise<any>>();
 const runBotSend = jest.fn<(command: { input: any }) => Promise<any>>();
+const invocationSend = jest.fn<(command: { input: any }) => Promise<any>>();
+const statsSend = jest.fn<(command: { input: any }) => Promise<any>>();
+const overviewSend = jest.fn<(command: { input: any }) => Promise<any>>();
 const wait = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
 
 function TestCommand(input: any) {
@@ -24,6 +27,11 @@ class IndexCanceled extends Error {
 jest.unstable_mockModule('@aws-sdk/client-dynamodb', () => ({
   DynamoDBClient: jest.fn(() => ({
     send: (c: ReturnType<typeof TestCommand>) => {
+      if (c.input.Item?.runId?.S?.startsWith('!inv#') || c.input.ExpressionAttributeValues?.[':invocations']) {
+        return invocationSend(c);
+      }
+      if (c.input.UpdateExpression) return statsSend(c);
+      if (c.input.ExpressionAttributeValues?.[':summaryRun']) return overviewSend(c);
       if (c.input.TransactItems) return indexSend(c);
       if (c.input.ExpressionAttributeValues?.[':id']) return runBotSend(c);
       return dynamoSend(c);
@@ -31,6 +39,8 @@ jest.unstable_mockModule('@aws-sdk/client-dynamodb', () => ({
   })),
   QueryCommand: TestCommand,
   PutItemCommand: TestCommand,
+  UpdateItemCommand: TestCommand,
+  ConditionalCheckFailedException: IndexCanceled,
   TransactWriteItemsCommand: TestCommand,
   TransactionCanceledException: IndexCanceled,
 }));
@@ -46,11 +56,13 @@ const {
   addRunMarker, currentRun, runIdFromEvent, summaryRunId, withRun, withoutRunMarker,
 } = await import('../runHistory/identity');
 const { default: trackWrite } = await import('../runHistory/trackWrite');
+const { default: trackRead } = await import('../runHistory/trackRead');
+const { summarize } = await import('../runHistory/stats');
 const {
   findRunActions, publicWikiQuery, visibleActions,
 } = await import('../runHistory/wiki');
 const {
-  indexRun, isActionCursor, loadActions, storeActions,
+  indexRun, isActionCursor, loadActions, loadInvocations, loadRunStats, storeActions, updateIndexStats,
 } = await import('../runHistory/store');
 const { main: view } = await import('../runHistory/view');
 const { default: BaseWikiApi } = await import('../wiki/BaseWikiApi');
@@ -117,6 +129,9 @@ describe('wiki bot run history', () => {
     dynamoSend.mockReset().mockResolvedValue({});
     indexSend.mockReset().mockResolvedValue({});
     runBotSend.mockReset().mockResolvedValue({});
+    invocationSend.mockReset().mockResolvedValue({});
+    statsSend.mockReset().mockResolvedValue({});
+    overviewSend.mockReset().mockResolvedValue({});
     wait.mockClear();
     callWiki.mockReset();
     wikiActor.mockClear();
@@ -282,7 +297,7 @@ describe('wiki bot run history', () => {
     it('keeps the first index entry when a run ID is reused', async () => {
       indexSend.mockRejectedValueOnce(new IndexCanceled([{ Code: 'ConditionalCheckFailed' }]));
 
-      await expect(indexRun({ id: runId, startedAt: indexTime }, 'history')).resolves.toBeUndefined();
+      await expect(indexRun({ id: runId, startedAt: indexTime }, 'history')).resolves.toBe(false);
     });
 
     it.each([
@@ -504,6 +519,382 @@ describe('wiki bot run history', () => {
       });
 
       expect(dynamoSend).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('extended run history', () => {
+    it('measures UTF-8 edits from existing revision reads and verifies the delta using the public revision size', async () => {
+      callWiki.mockResolvedValueOnce({
+        data: {
+          query: {
+            pages: { 1: { revisions: [{ revid: 80, size: 4, slots: { main: { '*': 'אב' } } }] } },
+          },
+        },
+      }).mockResolvedValueOnce({
+        data: {
+          edit: {
+            oldrevid: 80, newrevid: 81, pageid: 7, newtimestamp: time,
+          },
+        },
+      });
+      const api = WikiApi(BaseWikiApi({ baseUrl: apiUrl, userName: 'Bot', password: 'not-a-real-password' }));
+      await withRun(runId, async () => {
+        const old = await api.articleContent('Page');
+        await api.edit('Page', 'Change', `${old.content}ג`, old.revid);
+      });
+
+      expect({
+        calls: callWiki.mock.calls.length,
+        props: new URL(callWiki.mock.calls[0][0].url).searchParams.get('rvprop'),
+      }).toMatchObject({ calls: 2, props: expect.stringContaining('size') });
+
+      const item = dynamoSend.mock.calls[0][0].input.Item;
+      dynamoSend.mockResolvedValueOnce({ Items: [item] });
+      const { actions } = await loadActions(runId, undefined, 'history');
+
+      expect(actions).toStrictEqual([{
+        ...edit, pageId: 7, oldSize: 4, sizeDiff: 2, estimated: true,
+      }]);
+
+      fetchWiki.mockResolvedValueOnce(json({
+        query: {
+          pages: [{
+            title: 'Page',
+            pageid: 7,
+            revisions: [{
+              revid: 81, parentid: 80, size: 9, comment: `Change · ${marker}`,
+            }],
+          }],
+        },
+      }));
+
+      await expect(visibleActions(actions)).resolves.toMatchObject([{ summary: 'Change', sizeDiff: 5, estimated: false }]);
+
+      const summary = JSON.parse(invocationSend.mock.calls.at(-1)?.[0].input.Item.invocation.S);
+
+      expect({ summary, calls: fetchWiki.mock.calls.length }).toMatchObject({
+        calls: 1,
+        summary: {
+          status: 'completed',
+          apiRequests: 2,
+          stats: {
+            edits: 1, editsWithPage: 1, pages: 1, editsWithSize: 1, bytesAdded: 2, estimatedSizes: 1,
+          },
+        },
+      });
+
+      const result = await loadRunStats(runId, 'history', [summary]);
+
+      expect({ result, calls: overviewSend.mock.calls.length }).toStrictEqual({
+        result: { stats: summary.stats, partial: false }, calls: 0,
+      });
+    });
+
+    it('keeps distinct invocation records and deduplicates the logical run across repeated IDs', async () => {
+      const write = (id: number) => {
+        trackWrite(apiUrl, '?action=edit', 'post', new URLSearchParams({ text: 'א' }), wikiActor)
+          ?.recordResult({
+            edit: {
+              newrevid: id, oldrevid: 0, pageid: 7, newtimestamp: time,
+            },
+          });
+      };
+
+      await expect(withRun(runId, () => {
+        write(81);
+        throw new Error('failed');
+      })).rejects.toThrow('failed');
+
+      indexSend.mockRejectedValueOnce(new IndexCanceled([{ Code: 'ConditionalCheckFailed' }]));
+      runBotSend.mockResolvedValueOnce({ Items: [{ startedAt: { S: indexTime } }] });
+      await withRun(runId, () => {
+        write(81);
+        write(82);
+      });
+      const invocations = invocationSend.mock.calls.filter(([{ input }]) => input.Item)
+        .map(([{ input }]) => input.Item).filter((item) => JSON.parse(item.invocation.S).finishedAt);
+
+      expect(new Set(invocations.map((item) => item.action.S)).size).toBe(2);
+      expect(invocations.map((item) => JSON.parse(item.invocation.S).status)).toStrictEqual(['failed', 'completed']);
+      expect(statsSend.mock.calls.at(-1)?.[0].input.UpdateExpression).toContain('REMOVE #stats');
+
+      invocationSend.mockResolvedValueOnce({ Items: invocations });
+      const records = await loadInvocations(runId, 'history');
+      overviewSend.mockResolvedValueOnce({ Items: dynamoSend.mock.calls.map(([{ input }]) => input.Item) });
+
+      await expect(loadRunStats(runId, 'history', records)).resolves.toMatchObject({
+        stats: {
+          edits: 2, creations: 2, pages: 1, bytesAdded: 4,
+        },
+        partial: false,
+      });
+    });
+
+    it('records a no-op invocation without adding a run index entry', async () => {
+      await withRun(runId, () => {
+        trackWrite(apiUrl, '?action=edit', 'post', new URLSearchParams(), wikiActor)
+          ?.recordResult({ edit: { nochange: '' } });
+      });
+      const item = invocationSend.mock.calls[0][0].input.Item;
+
+      expect(JSON.parse(item.invocation.S)).toMatchObject({ noChanges: 1, status: 'completed', stats: { edits: 0 } });
+      expect(indexSend).not.toHaveBeenCalled();
+    });
+
+    it('suppresses hidden sizes, reports new pages and enriches public log details', async () => {
+      fetchWiki.mockResolvedValueOnce(json({
+        query: {
+          pages: [{
+            title: 'Page',
+            revisions: [
+              {
+                revid: 81, comment: marker, parentid: 0, size: 12,
+              },
+              {
+                revid: 82, comment: 'Hidden', texthidden: true, size: 8,
+              },
+            ],
+          }],
+        },
+      })).mockResolvedValueOnce(json({
+        query: {
+          logevents: [
+            {
+              logid: 13, title: 'Moved', action: 'move', comment: 'Reason', params: { target_title: 'Destination' },
+            },
+            {
+              logid: 14,
+              title: 'Protected',
+              action: 'protect',
+              comment: '',
+              params: {
+                details: [{ type: 'edit', level: 'sysop', expiry: 'infinity' }],
+              },
+            },
+            {
+              logid: 15, title: 'Hidden', actionhidden: true, comment: 'Reason',
+            },
+          ],
+        },
+      }));
+      const result = await visibleActions([
+        edit, { ...edit, id: 82, sizeDiff: 4 }, log, { ...log, id: 14 }, { ...log, id: 15 },
+      ]);
+
+      expect(result).toMatchObject([
+        { label: 'יצירה', sizeDiff: 12, summary: '' },
+        { size: undefined, sizeDiff: undefined },
+        { summary: 'Reason', details: ['יעד: Destination'] },
+        { details: ['edit: sysop · תפוגה: ללא הגבלה'] },
+      ]);
+    });
+  });
+
+  describe('extended metadata edge cases', () => {
+    it('handles already requested size, unsupported queries, and missing revision metadata', async () => {
+      const size = await withRun(runId, () => {
+        const query = '?action=query&rvprop=content%7Csize';
+
+        expect([
+          trackRead('http://he.wikipedia.org/w/api.php', query),
+          trackRead('https://example.com/w/api.php', query),
+          trackRead(apiUrl, '?action=query'),
+          trackRead(apiUrl, '?action=parse&rvprop=content'),
+          trackRead(apiUrl, query, 'POST'),
+        ]).toStrictEqual(Array(5).fill(undefined));
+
+        const reading = trackRead(apiUrl, query);
+
+        expect(reading?.path).toBe(query);
+
+        reading?.record({});
+        reading?.record({
+          query: {
+            pages: {
+              1: {},
+              2: { revisions: [{ revid: 5 }, { size: 2 }, { revid: 6, size: 3, texthidden: true }] },
+            },
+          },
+        });
+
+        return currentRun()?.writer?.getSize(site, 6);
+      });
+
+      expect(size).toBeUndefined();
+    });
+
+    it('deduplicates actions and prefers verified deltas even when estimated copies arrive later', () => {
+      const actions = [
+        { ...edit, pageId: 1, sizeDiff: -6 }, {
+          ...edit, pageId: 1, sizeDiff: 10, estimated: true,
+        },
+        {
+          ...edit, id: 82, sizeDiff: 1, estimated: true,
+        }, { ...edit, id: 82, sizeDiff: 7 },
+        { ...log, operation: 'unprotect' as const }, { ...log, id: 14 },
+      ];
+
+      expect(summarize(actions)).toMatchObject({
+        edits: 2,
+        bytesRemoved: 6,
+        bytesAdded: 7,
+        estimatedSizes: 0,
+        unprotections: 1,
+        otherLogs: 1,
+      });
+    });
+
+    it('requests sizediff on an existing fallback and records unprotection', async () => {
+      fetchWiki.mockResolvedValueOnce(json({
+        query: {
+          usercontribs: [{
+            revid: 82, timestamp: time, comment: marker, sizediff: -28, pageid: 23,
+          }],
+        },
+      }));
+      await withRun(runId, () => {
+        trackWrite(apiUrl, '?action=protect', 'post', new URLSearchParams({ protections: 'edit=all|move=' }), wikiActor)
+          ?.recordResult({ protect: { logid: 13 } });
+        trackWrite(apiUrl, '?action=discussiontoolsedit', 'post', new URLSearchParams(), wikiActor)
+          ?.recordResult({ discussiontoolsedit: {} });
+      });
+
+      expect(new URL(String(fetchWiki.mock.calls[0][0])).searchParams.get('ucprop')).toContain('sizediff');
+      expect(JSON.parse(invocationSend.mock.calls.at(-1)?.[0].input.Item.invocation.S).stats)
+        .toMatchObject({ unprotections: 1, bytesRemoved: 28, estimatedSizes: 0 });
+    });
+
+    it('renders a run with multiple invocation statuses, estimates, and a bounded partial summary', async () => {
+      const actions = [
+        {
+          ...edit, id: 81, pageId: 1, sizeDiff: 5, estimated: true,
+        },
+        { ...edit, id: 82, sizeDiff: -3 },
+        {
+          ...edit, id: 83, pageId: 2, sizeDiff: 0,
+        },
+        { ...log, operation: 'protect' as const },
+      ];
+      await storeActions(runId, actions, 'history');
+      const batch = dynamoSend.mock.calls[0][0].input.Item;
+      dynamoSend.mockResolvedValueOnce({ Items: [batch] });
+      const stats = summarize(actions);
+      const inv = (id: string, value: object) => ({
+        invocation: { S: JSON.stringify({ id, startedAt: indexTime, ...value }) },
+      });
+      invocationSend.mockResolvedValueOnce({
+        Items: [
+          inv('1', {
+            status: 'failed',
+            finishedAt: new Date(minute + 65_000).toISOString(),
+            stats,
+            apiRequests: 5,
+            failedWrites: 2,
+            noChanges: 1,
+            historyFailures: 1,
+          }),
+          inv('2', { status: 'running' }),
+          {},
+        ],
+        LastEvaluatedKey: { action: { S: '1' } },
+      }).mockResolvedValueOnce({ Items: [inv('3', { status: 'completed', finishedAt: indexTime, stats: summarize([]) })] });
+      overviewSend.mockResolvedValueOnce({ Items: Array(80).fill(batch), LastEvaluatedKey: { action: { S: cursor } } })
+        .mockResolvedValueOnce({ Items: Array(80).fill(batch), LastEvaluatedKey: { action: { S: cursor } } });
+      fetchWiki.mockResolvedValueOnce(json({
+        query: {
+          logevents: [{
+            logid: 13,
+            title: 'Protected',
+            comment: 'Reason',
+            action: 'protect',
+            params: {
+              details: [{ type: 'edit', level: 'sysop', expiry: '2027-01-01' }, { type: 'move', level: 'sysop' }, {}],
+            },
+          }],
+        },
+      })).mockResolvedValueOnce(json({
+        query: {
+          pages: [{
+            title: 'Page',
+            revisions: [
+              {
+                revid: 81, parentid: 84, comment: 'Summary', minor: true,
+              },
+              {
+                revid: 82, comment: '', size: 7, parentid: 81,
+              },
+              {
+                revid: 83, comment: '', size: 7, parentid: 82,
+              },
+              { revid: 84, comment: '', texthidden: true },
+            ],
+          }],
+        },
+      }));
+      const result = await view(urlEvent);
+
+      const snippets = [
+        'סיכום חלקי', 'לפחות', 'כולל אומדנים', 'טרם תועד סיום', 'נכשלה', 'משנית', 'Summary', '≈+5', '2027-01-01',
+      ];
+
+      expect(snippets.filter((snippet) => !result.body.includes(snippet))).toStrictEqual([]);
+      expect(overviewSend).toHaveBeenCalledTimes(2);
+    });
+
+    it('renders a complete single-invocation summary and a compact index summary', async () => {
+      const stats = summarize([{ ...edit, pageId: 1, sizeDiff: 2 }]);
+      invocationSend.mockResolvedValueOnce({
+        Items: [{
+          invocation: {
+            S: JSON.stringify({
+              id: 'only', status: 'completed', ownsIndex: true, startedAt: indexTime, finishedAt: indexTime, stats,
+            }),
+          },
+        }],
+      });
+      const page = await view(urlEvent);
+
+      expect(page.body).toContain('דפים ייחודיים שנערכו');
+      expect(page.body).toContain('זמן שחלף');
+      expect(page.body).not.toContain('כולל אומדנים');
+
+      dynamoSend.mockResolvedValueOnce({
+        Items: [{ action: { S: indexCursor }, stats: { S: JSON.stringify(stats) } }],
+      });
+
+      expect((await view(indexEvent)).body).toContain('1 עריכות');
+    });
+
+    it('marks conditional index updates as harmless, but reports other failures', async () => {
+      statsSend.mockRejectedValueOnce(new IndexCanceled());
+
+      await expect(updateIndexStats(runId, 'history', indexTime, undefined)).resolves.toBeUndefined();
+
+      const error = new Error('unavailable');
+      statsSend.mockRejectedValueOnce(error);
+
+      await expect(updateIndexStats(runId, 'history', indexTime, undefined)).rejects.toBe(error);
+
+      const warning = jest.spyOn(logger, 'logWarning').mockImplementation(() => {});
+      invocationSend.mockRejectedValueOnce(error);
+
+      const outcome = await withRun(runId, () => 'done');
+
+      expect({ outcome, warning: warning.mock.calls[0][0] }).toMatchObject({
+        outcome: 'done', warning: expect.stringContaining('could not save invocation summary'),
+      });
+
+      invocationSend.mockRejectedValueOnce(error);
+
+      expect((await view(urlEvent)).body).toContain('סיכום הריצה אינו זמין');
+
+      indexSend.mockRejectedValueOnce(new IndexCanceled([{ Code: 'ConditionalCheckFailed' }]));
+      await withRun(runId, () => {
+        trackWrite(apiUrl, '?action=edit', 'post', new URLSearchParams(), wikiActor)
+          ?.recordResult({ edit: { newrevid: 81 } });
+      });
+
+      expect(statsSend).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -840,7 +1231,7 @@ describe('wiki bot run history', () => {
       await handleIntersection([{ isIntersecting: true }]);
       const afterHidden = document.querySelector('a[rel="next"]')?.getAttribute('href');
       await handleIntersection([{ isIntersecting: true }]);
-      const titles = [...document.querySelectorAll('#action-list li a')].map((link) => link.textContent);
+      const titles = [...document.querySelectorAll('#action-list li .action-title')].map((link) => link.textContent);
       const nextLink = document.querySelector('a[rel="next"]');
       const path = dom.window.location.pathname;
       dom.window.close();

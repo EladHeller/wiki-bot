@@ -1,5 +1,5 @@
 import { addRunMarker, currentRun, isWikiHost } from './identity';
-import { findRunActions } from './wiki';
+import { findRunActions, type ActionReference } from './wiki';
 
 const summaryFields = new Map([
   ['edit', 'summary'], ['rollback', 'summary'], ['discussiontoolsedit', 'summary'],
@@ -8,7 +8,10 @@ const summaryFields = new Map([
 ]);
 
 type WriteResult = {
-  edit?: { newrevid?: number; newtimestamp?: string; nochange?: unknown };
+  edit?: {
+    newrevid?: number; oldrevid?: number; pageid?: number; new?: unknown; newtimestamp?: string; nochange?: unknown;
+    result?: string;
+  };
   rollback?: { revid?: number };
   discussiontoolsedit?: { newrevid?: number; nochange?: unknown; result?: string };
   pageinfo?: { lastrevid?: number };
@@ -42,8 +45,14 @@ export default function trackWrite(
 
   function recordResult(result: WriteResult) {
     const discussion = result.discussiontoolsedit;
-    if (result.edit?.nochange !== undefined
-      || discussion?.nochange !== undefined || discussion?.result === 'Failure') return;
+    if (result.edit?.nochange !== undefined || discussion?.nochange !== undefined) {
+      writer.unchanged();
+      return;
+    }
+    if (discussion?.result === 'Failure' || result.edit?.result === 'Failure') {
+      writer.writeFailed();
+      return;
+    }
     const finished = Date.now();
     const kind = field === 'reason' ? 'log' : 'edit';
     const logType = action === 'move' || action === 'protect' || action === 'delete' ? action : undefined;
@@ -51,10 +60,29 @@ export default function trackWrite(
       result.edit?.newrevid ?? result.rollback?.revid ?? discussion?.newrevid
       ?? result.pageinfo?.lastrevid
     );
+    const creation = result.edit?.new === true || result.edit?.new === '' || result.edit?.oldrevid === 0;
+    const protection = params.get('protections')?.split('|');
+    const unprotect = protection?.length && protection.every((item) => /=$|=all$/.test(item));
+    const operation = logType === 'protect' && unprotect ? 'unprotect' : logType;
+    const oldRevisionSize = result.edit?.oldrevid ? writer.getSize(wiki, result.edit.oldrevid) : undefined;
+    const oldSize = creation ? 0 : oldRevisionSize;
+    const text = params.get('text');
+    const fullEdit = !params.has('section') && !searchParams.has('section')
+      && !params.has('appendtext') && !params.has('prependtext') && !params.has('undo')
+      && !searchParams.has('appendtext') && !searchParams.has('prependtext') && !searchParams.has('undo');
+    const sizeDiff = oldSize !== undefined && text !== null && fullEdit
+      ? Buffer.byteLength(text, 'utf8') - oldSize : undefined;
+    const details: Partial<ActionReference> = {
+      ...(creation && { operation: 'create' }),
+      ...(operation && { operation }),
+      ...(result.edit?.pageid && { pageId: result.edit.pageid }),
+      ...(oldSize !== undefined && { oldSize }),
+      ...(sizeDiff !== undefined && { sizeDiff, estimated: true }),
+    };
     if (id) {
       const timestamp = result.edit?.newtimestamp ?? new Date(finished).toISOString().replace(/\.\d+Z$/, 'Z');
       writer.add({
-        wiki, kind, id, timestamp,
+        wiki, kind, id, timestamp, ...details,
       });
     }
     if ((id && !result.move?.talkfrom) || !(logType ? result[logType] : discussion)) return;
@@ -64,9 +92,9 @@ export default function trackWrite(
     const titles = [title, result.move?.talkfrom].filter((page): page is string => Boolean(page));
     if (!linked && !titles.length) return;
     const match = linked ? { runId } : { summary, titles };
-    writer.add(async () => findRunActions({
+    writer.add(async () => (await findRunActions({
       wiki, kind, actor: await username(signal), started, finished, logType, signal, match,
-    }));
+    })).map((entry) => ({ ...(operation && { operation }), ...entry })));
   }
 
   return { params, recordResult };

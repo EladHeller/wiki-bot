@@ -2,10 +2,12 @@ import { createHash } from 'node:crypto';
 import isBotId from '../runHistory/botId';
 import { isRunId } from '../runHistory/identity';
 import {
-  isActionCursor, loadActions, loadBotDirectory, loadRunBot, loadRunIndex, type RunIndexEntry,
+  isActionCursor, loadActions, loadBotDirectory, loadInvocations,
+  loadRunBot, loadRunIndex, loadRunStats, type RunIndexEntry,
 } from '../runHistory/store';
 import { PublicAction, visibleActions } from '../runHistory/wiki';
 import { logger } from '../utilities/logger';
+import { actionIdentity, type Invocation, type RunStats } from '../runHistory/stats';
 
 const dateFormat = new Intl.DateTimeFormat('he-IL', {
   dateStyle: 'medium', timeStyle: 'medium', timeZone: 'Asia/Jerusalem',
@@ -33,7 +35,14 @@ const scrollScript = `(() => {
       const response = await fetch(link.href);
       if (!response.ok) throw new Error('Cannot load more results');
       const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-      list.append(...page.querySelector('[data-scroll-results]').children);
+      const known = new Set([...list.children].map(item => item.dataset.actionKey).filter(Boolean));
+      list.append(...[...page.querySelector('[data-scroll-results]').children].filter(item => {
+        const key = item.dataset.actionKey;
+        if (!key) return true;
+        if (known.has(key)) return false;
+        known.add(key);
+        return true;
+      }));
       empty.hidden = list.childElementCount > 0;
       const next = page.getElementById('load-more');
       if (next) {
@@ -65,17 +74,88 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => escaped[char]);
 }
 
+const number = (value: number) => value.toLocaleString('he-IL');
+const date = (timestamp: string) => dateFormat.format(new Date(timestamp));
+const signed = (value: number) => `${({ '-1': '−', 0: '', 1: '+' })[Math.sign(value)]}${number(Math.abs(value))}`;
+
 function listItem(action: PublicAction) {
   const {
-    kind, id, wiki, timestamp, title, label,
+    kind, id, wiki, timestamp, title, label, summary, sizeDiff, estimated, size, minor, details,
   } = action;
+  const host = `https://${escapeHtml(wiki)}/wiki/`;
   const target = kind === 'edit' ? `Special:Diff/${id}` : `Special:Redirect/logid/${id}`;
-  return `<li><span>${escapeHtml(label)}</span><a href="https://${escapeHtml(wiki)}/wiki/${target}">${escapeHtml(title)}</a><small><bdi>${escapeHtml(wiki)}</bdi> · <time datetime="${escapeHtml(timestamp)}">${dateFormat.format(new Date(timestamp))}</time></small></li>`;
+  const deltaColor = sizeDiff === undefined ? '' : ({ '-1': 'negative', 0: '', 1: 'positive' })[Math.sign(sizeDiff)];
+  const delta = sizeDiff === undefined ? '' : `<bdi class="delta ${deltaColor}" title="${estimated ? 'אומדן' : 'הפרש גודל בבתים'}">${estimated ? '≈' : ''}${signed(sizeDiff)}</bdi>`;
+  const detail = [summary, ...(details ?? [])].filter(Boolean).map(escapeHtml).join(' · ');
+  const pageLink = `<a href="${host}${encodeURIComponent(title.replaceAll(' ', '_'))}">לדף</a>`;
+  return `<li data-action-key="${escapeHtml(actionIdentity(action))}"><span>${escapeHtml(label)}${minor ? ' · משנית' : ''}</span><div class="action-main"><a class="action-title" href="${host}${target}">${escapeHtml(title)}</a> ${delta}</div>`
+    + `${detail ? `<div class="action-detail">${detail}</div>` : ''}<small>${pageLink} · <bdi>${escapeHtml(wiki)}</bdi> · <time datetime="${escapeHtml(timestamp)}">${date(timestamp)}</time>${size === undefined ? '' : ` · ${number(size)} בתים`}</small></li>`;
 }
 
-function runListItem({ id, startedAt, botName }: RunIndexEntry) {
+function counts(stats: RunStats, compact = false) {
+  const items: [string, number][] = [
+    ['עריכות', stats.edits], ['יצירות', stats.creations], ['הגנות', stats.protections],
+    ['ביטולי הגנה', stats.unprotections], ['מחיקות', stats.deletions],
+    ['העברות', stats.moves], ['פעולות יומן אחרות', stats.otherLogs],
+  ];
+  return items.filter(([, value]) => value > 0).map(([label, value]) => (
+    compact ? `${number(value)} ${label}` : `<div><strong>${number(value)}</strong><span>${label}</span></div>`
+  )).join(compact ? ' · ' : '');
+}
+
+function runListItem({
+  id, startedAt, botName, stats,
+}: RunIndexEntry) {
   const link = `<a href="/run/${encodeURIComponent(id)}">${escapeHtml(botName ?? `ריצה ${id}`)}</a>`;
-  return `<li>${link}<time datetime="${escapeHtml(startedAt)}">${dateFormat.format(new Date(startedAt))}</time></li>`;
+  return `<li>${link}<time datetime="${escapeHtml(startedAt)}">${date(startedAt)}</time>${stats ? `<small class="index-stats">${counts(stats, true)}</small>` : ''}</li>`;
+}
+
+function duration(ms: number) {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes ? `${minutes} דק׳ ו־` : ''}${seconds % 60} שנ׳`;
+}
+
+function invocationList(invocations: Invocation[]) {
+  if (!invocations.length) return '';
+  const completed = invocations.flatMap(({ finishedAt, startedAt }) => (
+    finishedAt ? [{ finishedAt: Date.parse(finishedAt), startedAt: Date.parse(startedAt) }] : []
+  ));
+  const elapsed = completed.length === invocations.length
+    ? duration(Math.max(...completed.map(({ finishedAt }) => finishedAt)) - Date.parse(invocations[0].startedAt)) : '';
+  const active = completed.reduce((sum, item) => sum + item.finishedAt - item.startedAt, 0);
+  const rows = invocations.map((item) => {
+    const status = { running: 'טרם תועד סיום', failed: 'נכשלה', completed: 'הסתיימה' }[item.status];
+    const metrics = [
+      item.stats && (counts(item.stats, true) || 'ללא פעולות'),
+      item.apiRequests !== undefined && `${number(item.apiRequests)} קריאות API של לקוח הוויקי`,
+      item.failedWrites ? `${number(item.failedWrites)} פעולות כתיבה שנכשלו` : '',
+      item.noChanges ? `${number(item.noChanges)} ללא שינוי` : '',
+      item.historyFailures ? `${number(item.historyFailures)} תקלות תיעוד` : '',
+    ].filter(Boolean).join(' · ');
+    return `<li><span>${status}</span><div>${date(item.startedAt)}${item.finishedAt ? ` · ${duration(Date.parse(item.finishedAt) - Date.parse(item.startedAt))}` : ''}</div>${metrics ? `<small>${metrics}</small>` : ''}</li>`;
+  });
+  const timing = elapsed ? `<p>זמן שחלף: ${elapsed} · זמן עבודה מצטבר: ${duration(active)}</p>` : '';
+  return `<details class="invocations" ${invocations.length > 1 ? 'open' : ''}><summary>${number(invocations.length)} הפעלות מתועדות</summary>${timing}<ul>${rows.join('')}</ul></details>`;
+}
+
+function renderStats(stats: RunStats, partial: boolean) {
+  const pages = stats.editsWithPage
+    ? `<p>${stats.editsWithPage === stats.edits ? '' : 'לפחות '}${number(stats.pages)} דפים ייחודיים שנערכו (${number(stats.editsWithPage)} מתוך ${number(stats.edits)} עריכות עם מזהה דף)</p>` : '';
+  const bytes = stats.editsWithSize
+    ? `<p>שינוי בגודל: <bdi class="positive">+${number(stats.bytesAdded)}</bdi> · <bdi class="negative">−${number(stats.bytesRemoved)}</bdi> בתים (${number(stats.editsWithSize)} מתוך ${number(stats.edits)} עריכות${stats.estimatedSizes ? ', כולל אומדנים' : ''})</p>` : '';
+  return `<section class="run-summary"><h2>סיכום פעולות שתועדו</h2>${partial ? '<p>סיכום חלקי של הפעולות האחרונות שתועדו בריצה.</p>' : ''}<div class="metrics">${counts(stats)}</div>${pages}${bytes}<small>הספירה כוללת גם פעולות שאינן זמינות כיום להצגה.</small></section>`;
+}
+
+async function runOverview(runId: string, tableName: string) {
+  try {
+    const invocations = await loadInvocations(runId, tableName);
+    const { stats, partial } = await loadRunStats(runId, tableName, invocations);
+    return renderStats(stats, partial) + invocationList(invocations);
+  } catch (error) {
+    logger.logWarning(`Could not load run summary: ${error}`);
+    return '<p>סיכום הריצה אינו זמין כרגע.</p>';
+  }
 }
 
 function page(statusCode: number, heading: string, content: string, infiniteScroll = false) {
@@ -94,7 +174,15 @@ function page(statusCode: number, heading: string, content: string, infiniteScro
 :root{color-scheme:light dark;font:100%/1.6 system-ui,sans-serif}
 body{margin:0}main{max-width:54rem;margin:auto;padding:2rem 1rem}h1{font-size:1.65rem;margin-top:0;overflow-wrap:anywhere}
 ul{padding:0;list-style:none}li{display:grid;grid-template-columns:7rem 1fr;gap:.15rem 1rem;padding:.7rem 0;border-block-end:1px solid GrayText}
-li small{grid-column:2}a{overflow-wrap:anywhere}nav{display:flex;flex-wrap:wrap;gap:.5rem 1.25rem;margin-block-start:1.25rem}
+li small,.action-detail{grid-column:2}a{overflow-wrap:anywhere}
+.action-main{display:flex;align-items:baseline;justify-content:space-between;gap:.5rem;flex-wrap:wrap}
+.action-detail{overflow-wrap:anywhere}.delta{font-variant-numeric:tabular-nums}
+.positive{color:#16803d}.negative{color:#c32d32}
+@media(prefers-color-scheme:dark){.positive{color:#79d69b}.negative{color:#ff9393}}
+.run-summary,.invocations{border:1px solid GrayText;padding:1rem;margin:1rem 0}.run-summary h2{margin:0 0 .7rem;font-size:1.2rem}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(7rem,1fr));gap:1rem}
+.metrics strong,.metrics span{display:block}.metrics strong{font-size:1.5rem}
+.invocations summary{cursor:pointer}.index-stats{grid-column:1/-1!important}nav{display:flex;flex-wrap:wrap;gap:.5rem 1.25rem;margin-block-start:1.25rem}
 #run-list li{grid-template-columns:minmax(0,1fr) auto}#run-list time{font-size:.9rem}
 #bot-list li{display:block}
 </style><main><h1>${heading}</h1>${content}</main>${infiniteScroll ? `<script>${scrollScript}</script>` : ''}</html>`,
@@ -207,8 +295,9 @@ export async function main(event: {
   try {
     if (!tableName) throw new Error('Missing RUN_HISTORY_TABLE');
     const { actions, botName: actionBotName, next } = await loadActions(runId, cursor, tableName);
-    const [visible, { botId, botName, executionId }] = await Promise.all([
+    const [visible, { botId, botName, executionId }, overview] = await Promise.all([
       visibleActions(actions), resolveRunBot(runId, actionBotName, tableName),
+      cursor === undefined ? runOverview(runId, tableName) : '',
     ]);
     const botLink = isBotId(botId) ? `<a href="/bots/${encodeURIComponent(botId)}">ריצות הבוט</a>` : '';
     const navigation = `<nav>${botLink}<a href="/runs">כל הריצות</a></nav>`;
@@ -223,7 +312,7 @@ export async function main(event: {
     const name = (botId && legacyBotNames.get(botId)) || botName;
     const title = name ? `${escapeHtml(name)} · ${heading}` : heading;
     const execution = isRunId(executionId) ? `<p>מזהה הפעלה משותפת: <bdi>${escapeHtml(executionId)}</bdi></p>` : '';
-    return page(200, title, `${navigation}${execution}${results}`, Boolean(next));
+    return page(200, title, `${navigation}${execution}${overview}${results}`, Boolean(next));
   } catch (error) {
     logger.logError(error);
     return page(503, heading, '<p>רשימת הפעולות אינה זמינה כרגע. נסו לטעון את הדף שוב בהמשך.</p>');

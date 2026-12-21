@@ -67,10 +67,14 @@ export async function withRun<T>(
   return runs.run({
     id, signal, writer, executionId,
   }, async () => {
+    let failed = false;
     try {
       return await callback(id);
+    } catch (error) {
+      failed = true;
+      throw error;
     } finally {
-      await writer?.flush();
+      await writer?.finish(failed);
     }
   });
 }

@@ -806,6 +806,16 @@ Resources:
           - Effect: Allow
             Action: dynamodb:PutItem
             Resource: !GetAtt RunHistoryTable.Arn
+          - Effect: Allow
+            Action:
+              - dynamodb:Query
+              - dynamodb:UpdateItem
+            Resource: !GetAtt RunHistoryTable.Arn
+            Condition:
+              ForAllValues:StringLike:
+                dynamodb:LeadingKeys:
+                  - '!runs'
+                  - '!bot#*'
 
   RunHistoryViewerRole:
     Type: AWS::IAM::Role
