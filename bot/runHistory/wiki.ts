@@ -98,7 +98,8 @@ function entryMetadata(kind: ActionReference['kind'], entry: WikiEntry): Partial
   const creation = entry.new || entry.parentid === 0 ? 'create' : undefined;
   const operation = kind === 'edit' ? creation : (['protect', 'unprotect', 'delete', 'move'] as const).find(
     (type) => type === entry.action
-      || (type === 'protect' && entry.type === 'protect' && entry.action !== 'unprotect'),
+      || (type === 'protect' && entry.type === 'protect' && entry.action !== 'unprotect')
+      || (type === 'move' && entry.action === 'move_redir'),
   );
   return {
     ...(entry.pageid && { pageId: entry.pageid }),
@@ -172,7 +173,13 @@ function actionDetails(entry: WikiEntry): string[] {
 }
 
 const logLabels: Record<string, string> = {
-  move: 'העברה', protect: 'הגנה', unprotect: 'ביטול הגנה', delete: 'מחיקה', restore: 'שחזור', upload: 'העלאה',
+  move: 'העברה',
+  move_redir: 'העברה',
+  protect: 'הגנה',
+  unprotect: 'ביטול הגנה',
+  delete: 'מחיקה',
+  restore: 'שחזור',
+  upload: 'העלאה',
 };
 
 async function publicActionsForGroup(group: ActionReference[]): Promise<PublicAction[]> {

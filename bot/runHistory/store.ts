@@ -35,6 +35,7 @@ function actionFromKey(key: string): ActionReference {
   };
 }
 
+const statsSchema = { N: '2' };
 const summaryKey = (runId: string) => ({ runId: { S: `!summary#${runId}` }, action: { S: 'stats' } });
 const invalidateSummary = (runId: string, tableName: string) => ({
   TableName: tableName,
@@ -81,7 +82,10 @@ export async function storeActions(
 }
 
 function unpackPublic(item: Record<string, AttributeValue>): (PublicAction | null)[] | undefined {
-  return item.publicDetails?.B ? JSON.parse(inflateRawSync(item.publicDetails.B).toString()) : undefined;
+  if (!item.publicDetails?.B) return undefined;
+  const actions: (PublicAction | null)[] = JSON.parse(inflateRawSync(item.publicDetails.B).toString());
+  return actions.map((action) => (action?.kind === 'log' && action.label === 'העברה' && !action.operation
+    ? { ...action, operation: 'move' } : action));
 }
 
 function unpackActions(item: Record<string, AttributeValue>): ActionReference[] {
@@ -316,7 +320,10 @@ export async function loadRunStats(runId: string, tableName: string) {
     ConsistentRead: true,
   }));
   const item = cached.Items?.[0];
-  if (item?.stats?.S) return { stats: JSON.parse(item.stats.S) as RunStats, partial: false };
+  if (item?.stats?.S) {
+    const stats = JSON.parse(item.stats.S) as RunStats;
+    if (!stats.otherLogs || item.statsSchema?.N === statsSchema.N) return { stats, partial: false };
+  }
   const actions: ActionReference[] = [];
   let cursor: Record<string, AttributeValue> | undefined;
   do {
@@ -338,11 +345,12 @@ export async function loadRunStats(runId: string, tableName: string) {
     await dynamo.send(new UpdateItemCommand({
       TableName: tableName,
       Key: key,
-      UpdateExpression: 'SET #stats = :stats',
+      UpdateExpression: 'SET #stats = :stats, statsSchema = :schema',
       ConditionExpression: item?.version?.N ? '#version = :version' : 'attribute_not_exists(#version)',
       ExpressionAttributeNames: { '#stats': 'stats', '#version': 'version' },
       ExpressionAttributeValues: {
         ':stats': { S: JSON.stringify(stats) },
+        ':schema': statsSchema,
         ...(item?.version?.N && { ':version': item.version }),
       },
     }));
