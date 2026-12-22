@@ -13,7 +13,7 @@ export const LUA_MODULE_PAGES = [INFOBOX, PERSON, WEBSITE, NAVIGATION, TIME_RANG
 
 export const PROPERTY = /^P\d+$/;
 
-type FieldMapping = { property: string; params: string[]; plus?: boolean };
+type FieldMapping = { property: string; params: string[]; plus: boolean; conditional: boolean };
 type NavigationField = { position: number; propertyArg: string; property: string; seriesArg: string };
 
 export type LuaProfiles = {
@@ -101,30 +101,42 @@ type Program = ReturnType<typeof readLua>;
 function simpleFieldCall(call: LuaCall): FieldMapping[] {
   const callee = name(call.base);
   if (callee === 'useArgsOrWikidata' || callee === 'useArgsOrWikidataWithTimeRange') {
-    const [,, properties, parameters, options] = args(call).slice(callee.endsWith('WithTimeRange') ? 3 : 2);
+    const [disableFetch,, properties, parameters, options] = args(call).slice(callee.endsWith('WithTimeRange') ? 3 : 2);
+    const conditional = disableFetch?.type === 'BooleanLiteral' ? disableFetch.value
+      : disableFetch?.type !== 'Identifier' || disableFetch.name !== 'disableWikidataFetch';
     const params = parameters?.type === 'TableConstructorExpression'
       ? parameters.fields.map(({ value }) => string(value)) : [string(parameters)];
     const plus = fields(options).blockedByPlus;
     return properties?.type === 'TableConstructorExpression'
-      ? properties.fields.map(({ value }) => ({ property: property(value), params, plus: plus?.type === 'BooleanLiteral' && plus.value }))
+      ? properties.fields.map(({ value }) => ({
+        property: property(value), params, plus: plus?.type === 'BooleanLiteral' && plus.value, conditional,
+      }))
       : [];
   }
   if (callee === 'fillWikidataParam') {
     const [, parameter, prop] = args(call);
-    return [{ property: property(prop), params: [string(parameter)], plus: false }];
+    return [{
+      property: property(prop), params: [string(parameter)], plus: false, conditional: false,
+    }];
   }
   return [];
 }
 
 function fieldMappings(program: Program, websiteProperty: string): FieldMapping[] {
   const result: FieldMapping[] = [];
-  const add = (id: string, params: string[], plus = false) => {
-    if (id && params.length && params.every(Boolean)) result.push({ property: id, params, plus });
+  const add = (id: string, params: string[], plus = false, conditional = false) => {
+    if (id && params.length && params.every(Boolean)) {
+      result.push({
+        property: id, params, plus, conditional,
+      });
+    }
   };
   program.calls.forEach((entry) => {
     const call = entry.node;
     const callee = name(call.base);
-    simpleFieldCall(call).forEach(({ property: id, params, plus }) => add(id, params, plus));
+    simpleFieldCall(call).forEach(({
+      property: id, params, plus, conditional,
+    }) => add(id, params, plus, conditional));
     if (callee === 'addLifeEvent') {
       const config = fields(args(call)[2]);
       add(property(config.placeProperty), [string(config.placeParam)]);
@@ -231,7 +243,7 @@ export function deriveLuaProfiles(sources: Record<string, string>): LuaProfiles 
 export type LuaInspection = {
   dependencies: string[];
   properties: string[];
-  fields: (FieldMapping & { conditional: boolean })[];
+  fields: FieldMapping[];
   usesPersonDetails: boolean;
 };
 
@@ -278,7 +290,7 @@ export function inspectLuaModule(source: string, module: string): LuaInspection 
     ));
     return simpleFieldCall(entry.node).flatMap((mapping) => (
       mapping.property && mapping.params.length && mapping.params.every(Boolean)
-        ? [{ ...mapping, conditional }]
+        ? [{ ...mapping, conditional: conditional || mapping.conditional }]
         : []
     ));
   });

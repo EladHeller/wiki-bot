@@ -72,6 +72,24 @@ describe('wikidata mapping audit', () => {
     ]);
   });
 
+  it('reports field-specific fetch guards in custom Lua modules', () => {
+    const source = [
+      'local function useArgsOrWikidata(a, b, c, d, e, f, g) end',
+      "useArgsOrWikidata(args, info, disableWikidataFetch or hidden, '', {'P175'}, 'מאת', {})",
+    ].join('\n');
+    const modules = new Map([['Music', inspectLuaModule(source, 'Music')]]);
+    const result = analyzeTemplate('תבנית:שיר', '{{#invoke:Music|show}}', {
+      params: { מאת: {} },
+    }, profiles, modules);
+
+    expect(result.additions).toStrictEqual([]);
+    expect(result.conditional).toStrictEqual([
+      {
+        property: 'P175', param: 'מאת', kind: 'conditional', source: 'generic',
+      },
+    ]);
+  });
+
   it('keeps unknown reads distinct from known generic fields and formatting helpers', () => {
     const generic = [
       "local name = mw.wikibase.getBestStatements(id, 'P1476')",

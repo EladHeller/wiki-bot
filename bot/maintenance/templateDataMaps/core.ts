@@ -250,7 +250,7 @@ export function deriveMappings(
         const isImage = IMAGE_SLOTS.includes(base);
         const kind = modifier === '-מפורש' ? 'conditional' : 'safe';
         const properties = explicitProperties(key, value);
-        if (!isImage || args[base] !== '-') {
+        if (!isImage || (!modifier && args[base] !== '-')) {
           const param = templateDataParams.has(base) && !isImage
             ? base : (labels[base] ?? base);
           properties.forEach((property) => add(property, param, kind, 'explicit'));
@@ -279,8 +279,10 @@ export function deriveMappings(
     }
 
     if (module === PERSON || inspection?.usesPersonDetails) {
-      for (const { property, params, plus } of profiles.person) {
-        const kind = plus || module !== PERSON ? 'conditional' : 'safe';
+      for (const {
+        property, params, plus, conditional,
+      } of profiles.person) {
+        const kind = plus || conditional || module !== PERSON ? 'conditional' : 'safe';
         params.filter((param) => args[param] !== '-' && (module === PERSON || templateDataParams.has(param)))
           .forEach((param) => add(property, param, kind, 'person'));
       }
