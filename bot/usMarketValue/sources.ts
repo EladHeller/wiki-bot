@@ -51,7 +51,7 @@ export default async function collectMarketValues(tickers: string[], old: Record
 
   const google = await fetchGoogleValues(candidates.filter(({ id }) => !primary.has(id)), deadline)
     .catch((error): GoogleResult => {
-      logger.logWarning(`Google Finance browser unavailable: ${String(error)}`);
+      logger.logWarning(`Google Finance unavailable: ${String(error)}`);
       return { values: new Map() };
     });
   console.log(`Market values: ${primary.size} StocksScores (${feedCount} bulk), ${google.values.size} Google Finance, ${tickers.length} tickers`);
