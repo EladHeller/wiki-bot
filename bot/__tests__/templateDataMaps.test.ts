@@ -212,6 +212,38 @@ describe('generic infobox profile', () => {
     expect(derived).not.toHaveProperty('P18');
   });
 
+  it('reports unsupported image modifiers without proposing them as image mappings', () => {
+    const source = '{{#invoke:תבנית מידע|מידע|תמונה={{{תמונה|}}}|תמונה-ויקינתונים-מרובה=P18/P3311/P1442'
+      + '|תמונה ימין={{{סמל|}}}|תמונה ימין-ויקינתונים-מפורש=P154'
+      + '|תמונה שמאל={{{דגל|}}}|תמונה שמאל-ויקינתונים-פשוט=P41}}';
+    const result = analyzeTemplate('תבנית:קבר', source, { params: { תמונה: {}, סמל: {}, דגל: {} } });
+
+    expect(result.additions).toStrictEqual([
+      {
+        property: 'P18', param: 'תמונה', kind: 'safe', source: 'generic',
+      },
+    ]);
+    expect(result.unassigned.map(({ property }) => property)).toStrictEqual(['P41', 'P154', 'P1442', 'P3311']);
+  });
+
+  it('still recognizes an image-named field when it is explicitly rendered as a regular row', () => {
+    const source = '{{#invoke:תבנית מידע|מידע|תמונה={{{סמל|}}}|מידע-פרמטרי30=תמונה'
+      + '|תמונה-ויקינתונים-מרובה=P1442/P3311}}';
+    const result = analyzeTemplate('תבנית:דוגמה', source, { params: { תמונה: {}, סמל: {} } });
+
+    expect(result.additions).toStrictEqual([
+      {
+        property: 'P18', param: 'סמל', kind: 'safe', source: 'generic',
+      },
+      {
+        property: 'P1442', param: 'תמונה', kind: 'safe', source: 'explicit',
+      },
+      {
+        property: 'P3311', param: 'תמונה', kind: 'safe', source: 'explicit',
+      },
+    ]);
+  });
+
   it('recognizes literal properties in a conditional image configuration', () => {
     const wikitext = '{{#invoke:תבנית מידע|מידע|תמונה-ויקינתונים={{#תנאי:{{ויקינתונים|P2910}}|P2910|P18}}}}';
     const derived = byProperty(wikitext, params('תמונה'));
@@ -394,15 +426,15 @@ describe('תבנית:מדען fixture', () => {
     },
   });
 
-  it('proposes exactly the 15 expected additions', () => {
+  it('proposes exactly the 14 expected additions', () => {
     expect(analysis.additions.map(({ property }) => property)).toStrictEqual([
-      'P27', 'P39', 'P40', 'P97', 'P102', 'P140', 'P512', 'P811', 'P812',
+      'P27', 'P39', 'P40', 'P97', 'P102', 'P512', 'P811', 'P812',
       'P856', 'P1449', 'P1476', 'P1705', 'P1971', 'P2962',
     ]);
   });
 
-  it('flags P106/P108 as conditional and P26/P451 as ambiguous', () => {
-    expect(analysis.conditional.map(({ property }) => property)).toStrictEqual(['P106', 'P108']);
+  it('flags P106/P108/P140 as conditional and P26/P451 as ambiguous', () => {
+    expect(analysis.conditional.map(({ property }) => property)).toStrictEqual(['P106', 'P108', 'P140']);
     expect(analysis.ambiguous.map(({ property }) => property)).toStrictEqual(['P26', 'P451']);
     expect(analysis.conflicts).toHaveLength(0);
     expect(analysis.missingParam.map(({ property }) => property)).toStrictEqual(['P2031', 'P2032']);
