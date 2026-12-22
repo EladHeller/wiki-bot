@@ -8,6 +8,7 @@ const templates = [
   'build/t00.cf.yaml',
   'build/t01.cf.yaml',
   'build/t02.cf.yaml',
+  'build/smoke-test.cf.yaml',
 ];
 
 const validateTemplate = async (templatePath: string): Promise<void> => {

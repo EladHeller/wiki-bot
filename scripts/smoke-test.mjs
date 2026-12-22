@@ -1,47 +1,54 @@
 import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
 import { JSDOM } from 'jsdom';
 
-const deploymentFiles = [
-  '../build/t01.cf.yaml',
-  '../build/t02.cf.yaml',
-  '../build/wiki-bot-playwright/Dockerfile',
-];
+const root = new URL('../', import.meta.url);
+const templates = ['build/t01.cf.yaml', 'build/t02.cf.yaml'];
 
 process.env.BASE_URL ??= 'https://he.wikipedia.org';
 process.env.BOT_NAME ??= 'Sapper-bot';
 process.env.OPENAI_API_KEY ??= 'smoke-test';
 process.env.VECTOR_STORE_ID ??= 'smoke-test';
 
-async function getEntryPoints() {
-  const contents = await Promise.all(deploymentFiles.map((file) => readFile(new URL(file, import.meta.url), 'utf8')));
-  const handlers = contents.flatMap((content) => [...content.matchAll(/\b(dist\/[A-Za-z0-9/_-]+)\.main\b/g)]
-    .map((match) => match[1]));
-
-  return [...new Set(handlers)].map((handler) => `../${handler}.js`);
+export function getEntryPoints(contents, zipOnly) {
+  const pattern = zipOnly ? /\bHandler:\s+(dist\/[A-Za-z0-9/_-]+)\.main\b/g : /\b(dist\/[A-Za-z0-9/_-]+)\.main\b/g;
+  const handlers = contents.flatMap((content) => [...content.matchAll(pattern)].map((match) => match[1]));
+  if (!handlers.length) throw new Error('No production handlers found');
+  return [...new Set(handlers)].map((handler) => `${handler}.js`);
 }
 
-async function runSmokeTest() {
-  console.log('Starting production dependency smoke test...');
+async function runSmokeTest(zipOnly) {
+  const files = zipOnly ? templates : [...templates, 'build/wiki-bot-playwright/Dockerfile'];
+  const contents = await Promise.all(files.map((file) => readFile(new URL(file, root), 'utf8')));
+  console.log('Starting production dependency smoke test...', process.version, process.features.require_module);
 
   const dom = new JSDOM('<!DOCTYPE html><p>Hello</p>');
-  if (dom.window.document.querySelector('p')?.textContent !== 'Hello') {
-    throw new Error('JSDOM basic functionality failed');
+  try {
+    if (dom.window.document.querySelector('p')?.textContent !== 'Hello') {
+      throw new Error('JSDOM basic functionality failed');
+    }
+  } finally {
+    dom.window.close();
   }
   console.log('JSDOM basic check passed');
 
-  const entryPoints = await getEntryPoints();
+  const entryPoints = getEntryPoints(contents, zipOnly);
   for (const entry of entryPoints) {
-    const module = await import(entry);
+    const module = await import(new URL(entry, root));
     if (typeof module.main !== 'function') {
       throw new Error(`${entry} does not export a main function`);
     }
     console.log(`Imported ${entry}`);
   }
 
-  console.log('All production entry points imported successfully');
+  return { ok: true, handlers: entryPoints.length, node: process.version, requireModule: process.features.require_module };
 }
 
-runSmokeTest().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+export const main = () => runSmokeTest(true);
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  runSmokeTest(false).then(console.log).catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

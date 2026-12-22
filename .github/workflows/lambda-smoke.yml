@@ -1,0 +1,79 @@
+name: Lambda smoke test
+on:
+  workflow_run:
+    workflows: [lint and test]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  smoke:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: wiki-bot-lambda-smoke
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      id-token: write
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      STATUS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Report pending status
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
+            -f state=pending -f context='Lambda smoke test' -f target_url="$STATUS_URL"
+
+      - name: Download ZIP from the unprivileged CI run
+        uses: actions/download-artifact@v8
+        with:
+          name: lambda-smoke-${{ github.event.workflow_run.run_attempt }}
+          path: ${{ runner.temp }}/lambda-smoke
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+
+      - name: Configure isolated AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_SMOKE_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_SMOKE_REGION || 'us-east-1' }}
+
+      - name: Invoke production dependency smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          zip="$RUNNER_TEMP/lambda-smoke/lambda-smoke.zip"
+          function=wiki-bot-smoke-test
+          if [ "$(stat -c %s "$zip")" -gt 52428800 ]; then
+            echo 'Smoke ZIP exceeds the direct Lambda upload limit' >&2
+            exit 1
+          fi
+          expected_sha=$(openssl dgst -sha256 -binary "$zip" | openssl base64 -A)
+          aws lambda update-function-code \
+            --function-name "$function" --zip-file "fileb://$zip" > "$RUNNER_TEMP/update.json"
+          aws lambda wait function-updated-v2 --function-name "$function"
+          actual_sha=$(aws lambda get-function-configuration --function-name "$function" --query CodeSha256 --output text)
+          test "$actual_sha" = "$expected_sha"
+          aws lambda invoke --function-name "$function" --cli-read-timeout 60 \
+            --payload '{}' --cli-binary-format raw-in-base64-out \
+            "$RUNNER_TEMP/result.json" > "$RUNNER_TEMP/invoke.json"
+          jq -c . "$RUNNER_TEMP/result.json"
+          jq -e '.StatusCode == 200 and (has("FunctionError") | not)' "$RUNNER_TEMP/invoke.json"
+          jq -e '.ok == true and .handlers > 0 and (.node | startswith("v26."))' "$RUNNER_TEMP/result.json"
+
+      - name: Report final status
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          state=failure
+          if [ "$JOB_STATUS" = success ]; then state=success; fi
+          gh api "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
+            -f state="$state" -f context='Lambda smoke test' -f target_url="$STATUS_URL"
