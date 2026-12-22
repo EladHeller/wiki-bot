@@ -1,6 +1,6 @@
 # wiki-bot
 
-Hebrew Wikipedia/Wikidata bot on AWS Lambda (`nodejs24.x`). Read `package.json`, `tsconfig.json`, and `.eslintrc.yml` for stack, layout, and lint rules.
+Hebrew Wikipedia/Wikidata bot on AWS Lambda (`nodejs26.x`). Read `package.json`, `tsconfig.json`, and `.eslintrc.yml` for stack, layout, and lint rules.
 
 ## Pull requests
 

@@ -11,7 +11,7 @@ describe('getChromiumLaunchOptions', () => {
 
   it.each([
     ['function name', { AWS_LAMBDA_FUNCTION_NAME: 'iron-swords' }],
-    ['execution environment', { AWS_EXECUTION_ENV: 'AWS_Lambda_nodejs24.x' }],
+    ['execution environment', { AWS_EXECUTION_ENV: 'AWS_Lambda_nodejs26.x' }],
   ])('should use serverless browser settings with a Lambda %s', (_label, environment) => {
     expect(getChromiumLaunchOptions(environment)).toStrictEqual({
       headless: true,

@@ -7,7 +7,7 @@ description: Validates production dependency changes for wiki-bot Lambda compati
 
 ## Lambda constraint
 
-Production code runs on **AWS Lambda Node.js 24** (`nodejs24.x`). Dependencies must work in that runtime, not only on the dev machine.
+Production code runs on **AWS Lambda Node.js 26** (`nodejs26.x`). Dependencies must work in that runtime, not only on the dev machine.
 
 ## jsdom (known regression)
 

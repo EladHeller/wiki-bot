@@ -1,4 +1,4 @@
-FROM public.ecr.aws/lambda/nodejs:22
+FROM public.ecr.aws/lambda/nodejs:26
 
 # Copy function code
 COPY ./package.json ./package-lock.json ./tsconfig.json ./tsconfig.build.json ./
