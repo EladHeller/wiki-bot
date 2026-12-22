@@ -1,5 +1,5 @@
 import { addRunMarker, currentRun, isWikiHost } from './identity';
-import { findRunActions, type ActionReference } from './wiki';
+import { findRunActions, visibleActions, type ActionReference } from './wiki';
 
 const summaryFields = new Map([
   ['edit', 'summary'], ['rollback', 'summary'], ['discussiontoolsedit', 'summary'],
@@ -83,7 +83,7 @@ export default function trackWrite(
       const timestamp = result.edit?.newtimestamp ?? new Date(finished).toISOString().replace(/\.\d+Z$/, 'Z');
       writer.add({
         wiki, kind, id, timestamp, ...details,
-      });
+      }, visibleActions);
     }
     if ((id && !result.move?.talkfrom) || !(logType ? result[logType] : discussion)) return;
 
@@ -94,7 +94,7 @@ export default function trackWrite(
     const match = linked ? { runId } : { summary, titles };
     writer.add(async () => (await findRunActions({
       wiki, kind, actor: await username(signal), started, finished, logType, signal, match,
-    })).map((entry) => ({ ...(operation && { operation }), ...entry })));
+    })).map((entry) => ({ ...(operation && { operation }), ...entry })), visibleActions);
   }
 
   return { params, recordResult };

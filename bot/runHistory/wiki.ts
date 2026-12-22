@@ -182,14 +182,14 @@ const logLabels: Record<string, string> = {
   upload: 'העלאה',
 };
 
-async function publicActionsForGroup(group: ActionReference[]): Promise<PublicAction[]> {
+async function publicActionsForGroup(group: ActionReference[], signal?: AbortSignal): Promise<PublicAction[]> {
   const { wiki, kind } = group[0];
   const ids = group.map(({ id }) => id).join('|');
   const result = kind === 'edit'
-    ? await publicWikiQuery(wiki, { revids: ids, prop: 'revisions', rvprop: 'ids|comment|size|flags' })
+    ? await publicWikiQuery(wiki, { revids: ids, prop: 'revisions', rvprop: 'ids|comment|size|flags' }, signal)
     : await publicWikiQuery(wiki, {
       list: 'logevents', leids: ids, lelimit: 'max', leprop: 'ids|title|type|comment|details',
-    });
+    }, signal);
   const entries = kind === 'edit'
     ? (result.query?.pages ?? []).flatMap(({ title, pageid, revisions }) => (
       (revisions ?? []).map((revision) => ({ ...revision, title, pageid }))
@@ -206,7 +206,7 @@ async function publicActionsForGroup(group: ActionReference[]): Promise<PublicAc
   if (missingParents.length) {
     const parents = await publicWikiQuery(wiki, {
       revids: missingParents.join('|'), prop: 'revisions', rvprop: 'ids|size',
-    });
+    }, signal);
     parents.query?.pages?.forEach(({ revisions }) => revisions?.forEach((revision) => {
       byId.set(revision.revid, revision);
     }));
@@ -242,8 +242,8 @@ async function publicActionsForGroup(group: ActionReference[]): Promise<PublicAc
   });
 }
 
-export async function visibleActions(actions: ActionReference[]): Promise<PublicAction[]> {
+export async function visibleActions(actions: ActionReference[], signal?: AbortSignal): Promise<PublicAction[]> {
   const grouped = Map.groupBy(uniqueActions(actions), ({ wiki, kind }) => `${wiki}/${kind}`);
-  const results = await Promise.all(Array.from(grouped.values(), publicActionsForGroup));
+  const results = await Promise.all(Array.from(grouped.values(), (group) => publicActionsForGroup(group, signal)));
   return results.flat().sort((a, b) => b.timestamp.localeCompare(a.timestamp));
 }
