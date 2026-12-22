@@ -15,11 +15,24 @@ describe('live Lua profiles for TemplateData', () => {
     expect(profiles.imageProperty).toBe('P18');
     expect(profiles.dateDefaults).toStrictEqual({ 'תאריך התחלה': 'P580', 'תאריך סיום': 'P582' });
     expect(profiles.person).toStrictEqual(expect.arrayContaining([
-      { property: 'P106', params: ['עיסוק'], plus: true },
-      { property: 'P26', params: ['בן זוג', 'בת זוג'], plus: false },
-      { property: 'P2031', params: ['התחלת פעילות'], plus: false },
-      { property: 'P856', params: ['אתר אינטרנט'], plus: false },
-      { property: 'P19', params: ['מקום לידה'], plus: false },
+      {
+        property: 'P106', params: ['עיסוק'], plus: true, conditional: false,
+      },
+      {
+        property: 'P26', params: ['בן זוג', 'בת זוג'], plus: false, conditional: false,
+      },
+      {
+        property: 'P2031', params: ['התחלת פעילות'], plus: false, conditional: false,
+      },
+      {
+        property: 'P856', params: ['אתר אינטרנט'], plus: false, conditional: false,
+      },
+      {
+        property: 'P19', params: ['מקום לידה'], plus: false, conditional: false,
+      },
+      {
+        property: 'P140', params: ['השקפה דתית'], plus: false, conditional: true,
+      },
     ]));
   });
 
@@ -94,11 +107,46 @@ describe('live Lua profiles for TemplateData', () => {
     });
 
     expect(profiles.person.filter(({ property }) => /^P999/.test(property))).toStrictEqual([
-      { property: 'P9992', params: ['ללא אפשרויות'], plus: false },
-      { property: 'P9994', params: ['מיוחד'], plus: false },
+      {
+        property: 'P9992', params: ['ללא אפשרויות'], plus: false, conditional: false,
+      },
+      {
+        property: 'P9994', params: ['מיוחד'], plus: false, conditional: false,
+      },
     ]);
     expect(profiles.navigation.map(({ position }) => position)).toStrictEqual([1, 2]);
     expect(profiles.coordinates.property).toBe('P625');
+  });
+
+  it('derives field-specific fetch guards from helper calls rather than property IDs', () => {
+    const person = modulePage(PERSON) as keyof typeof luaSources;
+    const profiles = deriveLuaProfiles({
+      ...luaSources,
+      [person]: `${luaSources[person]}
+        function fieldGuards()
+          useArgsOrWikidata(a, b, disableWikidataFetch, '', {'P9991'}, 'רגיל', {})
+          useArgsOrWikidata(a, b, true, '', {'P9992'}, 'מושבת', {})
+          useArgsOrWikidata(a, b, customGuard, '', {'P9993'}, 'מותנה', {})
+          useArgsOrWikidataWithTimeRange(frame, a, b, disableWikidataFetch or customGuard, '', {'P9994'}, 'טווח', {})
+          useArgsOrWikidata(a, b)
+        end`,
+    });
+    const mappings = deriveMappings('{{#invoke:תבנית מידע/אישיות|מידע}}', new Map(), profiles);
+
+    expect(mappings.filter(({ property }) => property.startsWith('P999'))).toStrictEqual([
+      {
+        property: 'P9991', param: 'רגיל', kind: 'safe', source: 'person',
+      },
+      {
+        property: 'P9992', param: 'מושבת', kind: 'conditional', source: 'person',
+      },
+      {
+        property: 'P9993', param: 'מותנה', kind: 'conditional', source: 'person',
+      },
+      {
+        property: 'P9994', param: 'טווח', kind: 'conditional', source: 'person',
+      },
+    ]);
   });
 
   it('keeps the distinct image and row targets for the same property', () => {
