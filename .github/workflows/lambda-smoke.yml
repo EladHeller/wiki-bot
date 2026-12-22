@@ -58,7 +58,7 @@ jobs:
           expected_sha=$(openssl dgst -sha256 -binary "$zip" | openssl base64 -A)
           aws lambda update-function-code \
             --function-name "$function" --zip-file "fileb://$zip" > "$RUNNER_TEMP/update.json"
-          aws lambda wait function-updated-v2 --function-name "$function"
+          aws lambda wait function-updated --function-name "$function"
           actual_sha=$(aws lambda get-function-configuration --function-name "$function" --query CodeSha256 --output text)
           test "$actual_sha" = "$expected_sha"
           aws lambda invoke --function-name "$function" --cli-read-timeout 60 \
