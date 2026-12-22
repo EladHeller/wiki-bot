@@ -40,7 +40,7 @@ export default function trackWrite(
   const linked = /^[a-z0-9][a-z0-9-]{0,31}$/.test(tool);
   const summary = data.get(field) ?? '';
   const params = linked ? new URLSearchParams(data) : data;
-  if (linked) params.set(field, addRunMarker(summary, runId, tool));
+  if (linked) params.set(field, addRunMarker(summary, runId, tool, wiki));
   const started = Date.now();
 
   function recordResult(result: WriteResult) {
