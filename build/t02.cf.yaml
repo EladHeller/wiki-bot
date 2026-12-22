@@ -60,6 +60,17 @@ Resources:
           - Effect: Allow
             Action: dynamodb:PutItem
             Resource: !Sub arn:${AWS::Partition}:dynamodb:${WikiRunHistoryRegion}:${AWS::AccountId}:table/wiki-bot-run-history
+          - Effect: Allow
+            Action:
+              - dynamodb:Query
+              - dynamodb:UpdateItem
+            Resource: !Sub arn:${AWS::Partition}:dynamodb:${WikiRunHistoryRegion}:${AWS::AccountId}:table/wiki-bot-run-history
+            Condition:
+              ForAllValues:StringLike:
+                dynamodb:LeadingKeys:
+                  - '!runs'
+                  - '!bot#*'
+                  - '!summary#*'
 
   KineretLevelFunction:
     Type: AWS::Serverless::Function
