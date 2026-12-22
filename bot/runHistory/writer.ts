@@ -3,7 +3,7 @@ import { logger } from '../utilities/logger';
 import {
   historyBatchSize, indexRun, loadRunBot, storeActions, storeInvocation, updateIndexStats, type RunWriteOptions,
 } from './store';
-import type { ActionReference } from './wiki';
+import type { ActionReference, PublicAction } from './wiki';
 import {
   actionIdentity, summarize, uniqueActions, type Invocation,
 } from './stats';
@@ -23,6 +23,7 @@ export default function createRunWriter(runId: string, table: string, options: R
   let apiRequests = 0;
   let failedWrites = 0;
   let noChanges = 0;
+  let capture: ((actions: ActionReference[], signal?: AbortSignal) => Promise<PublicAction[]>) | undefined;
 
   function recordFailure(error: unknown) {
     failures += 1;
@@ -43,8 +44,18 @@ export default function createRunWriter(runId: string, table: string, options: R
     }
 
     const newActions = uniqueActions(actions).filter((action) => !seen.has(actionIdentity(action)));
-    await storeActions(runId, newActions, table, options);
-    newActions.forEach((action) => seen.set(actionIdentity(action), action));
+    let captured: PublicAction[] = [];
+    if (newActions.length && capture) {
+      try {
+        const timeout = AbortSignal.timeout(3_000);
+        const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+        captured = await capture(newActions, signal);
+      } catch {
+        captured = [];
+      }
+    }
+    await storeActions(runId, newActions, table, options, captured);
+    uniqueActions([...newActions, ...captured]).forEach((action) => seen.set(actionIdentity(action), action));
     if (!indexed && seen.size) {
       invocation.ownsIndex = await indexRun({
         id: runId,
@@ -70,7 +81,8 @@ export default function createRunWriter(runId: string, table: string, options: R
     writing = writing.then(() => writeBatch(batch)).catch(recordFailure);
   }
 
-  function add(action: PendingAction) {
+  function add(action: PendingAction, lookup: NonNullable<typeof capture>) {
+    capture = lookup;
     pending.push(action);
     if (pending.length === historyBatchSize) enqueue();
   }

@@ -50,16 +50,19 @@ export async function storeActions(
   actions: ActionReference[],
   tableName: string,
   { botName, signal }: RunWriteOptions = {},
+  captured: PublicAction[] = [],
 ) {
   const byKey = new Map(actions.map(({
     timestamp, wiki, kind, id, ...details
   }) => [
     `${timestamp}#${wiki}#${kind}#${id}`, details,
   ]));
+  const capturedByKey = new Map(captured.map((action) => [actionIdentity(action), action]));
   const keys = [...byKey.keys()];
   for (let start = 0; start < keys.length; start += historyBatchSize) {
     const batch = keys.slice(start, start + historyBatchSize).sort().reverse();
     const details = batch.map((key) => byKey.get(key));
+    const snapshots = batch.map((key) => capturedByKey.get(actionIdentity(actionFromKey(key))) ?? null);
     const timestamp = batch[0].split('#')[0];
     const timeout = AbortSignal.timeout(5_000);
     await dynamo.send(new TransactWriteItemsCommand({
@@ -72,6 +75,11 @@ export async function storeActions(
             actions: { B: deflateRawSync(batch.join('\n')) },
             ...(details.some((detail) => Object.keys(detail as object).length) && {
               details: { B: deflateRawSync(JSON.stringify(details)) },
+            }),
+            ...(snapshots.some(Boolean) && {
+              [snapshots.every(Boolean) ? 'publicDetails' : 'capturedDetails']: {
+                B: deflateRawSync(JSON.stringify(snapshots)),
+              },
             }),
             ...(botName && { botName: { S: botName } }),
           },
@@ -88,11 +96,15 @@ function unpackPublic(item: Record<string, AttributeValue>): (PublicAction | nul
     ? { ...action, operation: 'move' } : action));
 }
 
+function unpackCaptured(item: Record<string, AttributeValue>): (PublicAction | null)[] {
+  return item.capturedDetails?.B ? JSON.parse(inflateRawSync(item.capturedDetails.B).toString()) : [];
+}
+
 function unpackActions(item: Record<string, AttributeValue>): ActionReference[] {
   const keys = item.actions?.B ? inflateRawSync(item.actions.B).toString().split('\n') : [String(item.action.S)];
   const details: Partial<ActionReference>[] = item.details?.B
     ? JSON.parse(inflateRawSync(item.details.B).toString()) : [];
-  const cached = unpackPublic(item);
+  const cached = unpackPublic(item) ?? unpackCaptured(item);
   return keys.map((key, index) => ({ ...details[index], ...cached?.[index], ...actionFromKey(key) }));
 }
 
@@ -169,18 +181,29 @@ export async function loadPublicActions(
   const known = new Map<string, PublicAction | null>();
   items.forEach((item) => {
     const cached = unpackPublic(item);
-    if (cached) unpackActions(item).forEach((action, index) => known.set(actionIdentity(action), cached[index]));
+    const snapshots = cached ?? unpackCaptured(item);
+    unpackActions(item).forEach((action, index) => {
+      const value = snapshots[index];
+      if (cached || value) known.set(actionIdentity(action), value);
+    });
   });
   const unresolved = missing.flatMap(unpackActions).filter((action) => !known.has(actionIdentity(action)));
-  const fresh = await fetchActions(unresolved);
+  const fresh = unresolved.length ? await fetchActions(unresolved) : [];
   fresh.forEach((action) => known.set(actionIdentity(action), action));
-  for (const item of missing) {
+  const unresolvedIds = new Set(unresolved.map(actionIdentity));
+  const toCache = missing.filter((entry) => (
+    unpackActions(entry).some((action) => unresolvedIds.has(actionIdentity(action)))
+  ));
+  for (const item of toCache) {
     const publicDetails = unpackActions(item).map((action) => known.get(actionIdentity(action)) ?? null);
     await cacheBatch(runId, tableName, item, publicDetails);
   }
   const visible = [...known.values()].filter((action): action is PublicAction => action !== null)
     .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-  return { visible, botName, next };
+  const missingCount = new Set(items.flatMap(unpackActions).map(actionIdentity)).size - visible.length;
+  return {
+    visible, botName, next, missingCount,
+  };
 }
 
 const runIndexKey = (id: string) => ({ S: `id#${id}` });

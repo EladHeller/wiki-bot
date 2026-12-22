@@ -44,6 +44,8 @@ const scrollScript = `(() => {
         return true;
       }));
       empty.hidden = list.childElementCount > 0;
+      const missing = page.getElementById('missing-actions');
+      if (missing && !document.getElementById('missing-actions')) list.before(missing);
       const next = page.getElementById('load-more');
       if (next) {
         link.setAttribute('href', next.getAttribute('href'));
@@ -165,7 +167,7 @@ function renderStats(stats: RunStats, partial: boolean) {
     ? `<p>${stats.editsWithPage === stats.edits ? '' : 'לפחות '}${number(stats.pages)} דפים ייחודיים שנערכו (${number(stats.editsWithPage)} מתוך ${number(stats.edits)} עריכות עם מזהה דף)</p>` : '';
   const bytes = stats.editsWithSize
     ? `<p>שינוי בגודל: <bdi class="positive">+${number(stats.bytesAdded)}</bdi> · <bdi class="negative">−${number(stats.bytesRemoved)}</bdi> בתים (${number(stats.editsWithSize)} מתוך ${number(stats.edits)} עריכות${stats.estimatedSizes ? ', כולל אומדנים' : ''})</p>` : '';
-  return `<section class="run-summary"><h2>סיכום פעולות שתועדו</h2>${partial ? '<p>הריצה השתנתה במהלך החישוב. הסיכום עשוי להיות חלקי.</p>' : ''}<div class="metrics">${counts(stats)}</div>${pages}${bytes}<small>הספירה כוללת גם פעולות שאינן זמינות כיום להצגה.</small></section>`;
+  return `<section class="run-summary"><h2>סיכום פעולות שתועדו</h2>${partial ? '<p>הריצה השתנתה במהלך החישוב. הסיכום עשוי להיות חלקי.</p>' : ''}<div class="metrics">${counts(stats)}</div>${pages}${bytes}</section>`;
 }
 
 async function runOverview(runId: string, tableName: string) {
@@ -315,7 +317,9 @@ export async function main(event: {
   const tableName = process.env.RUN_HISTORY_TABLE;
   try {
     if (!tableName) throw new Error('Missing RUN_HISTORY_TABLE');
-    const { visible, botName: actionBotName, next } = await loadPublicActions(runId, cursor, tableName, visibleActions);
+    const {
+      visible, botName: actionBotName, next, missingCount,
+    } = await loadPublicActions(runId, cursor, tableName, visibleActions);
     const [{ botId, botName, executionId }, overview] = await Promise.all([
       resolveRunBot(runId, actionBotName, tableName),
       cursor === undefined ? runOverview(runId, tableName) : '',
@@ -333,7 +337,8 @@ export async function main(event: {
     const name = (botId && legacyBotNames.get(botId)) || botName;
     const title = name ? `${escapeHtml(name)} · ${heading}` : heading;
     const execution = isRunId(executionId) ? `<p>מזהה הפעלה משותפת: <bdi>${escapeHtml(executionId)}</bdi></p>` : '';
-    return page(200, title, `${navigation}${execution}${overview}${results}`, Boolean(next));
+    const missing = missingCount ? '<p id="missing-actions">חלק מהפעולות שתועדו בריצה אינן זמינות להצגה.</p>' : '';
+    return page(200, title, `${navigation}${execution}${overview}${missing}${results}`, Boolean(next));
   } catch (error) {
     logger.logError(error);
     return page(503, heading, '<p>רשימת הפעולות אינה זמינה כרגע. נסו לטעון את הדף שוב בהמשך.</p>');

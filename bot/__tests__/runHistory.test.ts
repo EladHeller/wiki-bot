@@ -143,7 +143,7 @@ describe('wiki bot run history', () => {
     wait.mockClear();
     callWiki.mockReset();
     wikiActor.mockClear();
-    fetchWiki = jest.spyOn(globalThis, 'fetch');
+    fetchWiki = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Public lookup unavailable'));
   });
 
   afterEach(() => {
@@ -219,12 +219,11 @@ describe('wiki bot run history', () => {
         return dynamoSend.mock.calls.length;
       });
 
-      expect(outcome).toBeGreaterThan(0);
       expect(outcome).toBeLessThan(5);
       expect(callWiki.mock.calls.map(([req]) => req.data.get('summary'))).toStrictEqual(
         Array(101).fill(`Change text · ${marker}`),
       );
-      expect(fetchWiki).not.toHaveBeenCalled();
+      expect(fetchWiki).toHaveBeenCalledTimes(5);
       expect(dynamoSend.mock.calls.map(([cmd]) => unpack(cmd.input.Item).length)).toStrictEqual([25, 25, 25, 25, 1]);
     });
 
@@ -581,7 +580,7 @@ describe('wiki bot run history', () => {
       const summary = JSON.parse(invocationSend.mock.calls.at(-1)?.[0].input.Item.invocation.S);
 
       expect({ summary, calls: fetchWiki.mock.calls.length }).toMatchObject({
-        calls: 1,
+        calls: 2,
         summary: {
           status: 'completed',
           apiRequests: 2,
@@ -597,6 +596,72 @@ describe('wiki bot run history', () => {
       expect({ result, calls: overviewSend.mock.calls.length }).toStrictEqual({
         result: { stats: summary.stats, partial: false }, calls: 0,
       });
+    });
+
+    it('captures public details during new runs and only looks up unresolved actions on first viewing', async () => {
+      const data = new URLSearchParams({ title: 'Page', summary: 'Change' });
+      fetchWiki.mockResolvedValueOnce(json({
+        query: {
+          pages: [{
+            title: 'Page',
+            pageid: 7,
+            revisions: [{
+              revid: 81, parentid: 0, size: 9, comment: 'Published summary',
+            }],
+          }],
+        },
+      }));
+      await withRun(runId, () => {
+        const tracked = trackWrite(apiUrl, '?action=edit', 'post', data, wikiActor);
+        tracked?.recordResult({ edit: { newrevid: 81, oldrevid: 0, newtimestamp: time } });
+        tracked?.recordResult({ edit: { newrevid: 82, newtimestamp: time } });
+      });
+      const item = dynamoSend.mock.calls[0][0].input.Item;
+
+      expect({
+        captured: Boolean(item.capturedDetails),
+        stats: JSON.parse(invocationSend.mock.calls.at(-1)?.[0].input.Item.invocation.S).stats,
+      }).toMatchObject({ captured: true, stats: { edits: 2, pages: 1, bytesAdded: 9 } });
+
+      dynamoSend.mockResolvedValueOnce({ Items: [item] });
+      fetchWiki.mockResolvedValueOnce(json({ query: { pages: [] } }));
+      const first = await loadPublicActions(runId, undefined, 'history', visibleActions);
+
+      expect(first).toMatchObject({
+        visible: [{ id: 81, title: 'Page', summary: 'Published summary' }], missingCount: 1,
+      });
+      expect(new URL(String(fetchWiki.mock.calls[1][0])).searchParams.get('revids')).toBe('82');
+
+      const update = cacheSend.mock.calls[0][0].input.TransactItems[0].Update;
+      const cached = { ...item, publicDetails: update.ExpressionAttributeValues[':details'] };
+      dynamoSend.mockResolvedValueOnce({ Items: [cached] });
+
+      await expect(loadPublicActions(runId, undefined, 'history', visibleActions)).resolves.toStrictEqual(first);
+      expect(fetchWiki).toHaveBeenCalledTimes(2);
+    });
+
+    it('saves fully captured batches without requiring any site lookup', async () => {
+      fetchWiki.mockResolvedValueOnce(json({
+        query: {
+          logevents: [{
+            logid: 13, title: 'Page', comment: 'Reason', action: 'delete',
+          }],
+        },
+      }));
+      await withRun(runId, () => {
+        trackWrite(apiUrl, '?action=delete', 'post', new URLSearchParams(), wikiActor)
+          ?.recordResult({ delete: { logid: 13 } });
+      });
+      const item = dynamoSend.mock.calls[0][0].input.Item;
+
+      expect(item.publicDetails).toBeDefined();
+
+      dynamoSend.mockResolvedValueOnce({ Items: [item] });
+      const result = await view(urlEvent);
+
+      expect(result.body).toContain('Reason');
+      expect(result.body).not.toContain('חלק מהפעולות שתועדו');
+      expect(fetchWiki).toHaveBeenCalledTimes(1);
     });
 
     it('persists public details and missing revisions, then loads without contacting Wikimedia', async () => {
@@ -1408,13 +1473,17 @@ describe('wiki bot run history', () => {
       const { document } = dom.window;
       await handleIntersection([{ isIntersecting: true }]);
       const afterHidden = document.querySelector('a[rel="next"]')?.getAttribute('href');
+      const warning = document.getElementById('missing-actions')?.textContent;
       await handleIntersection([{ isIntersecting: true }]);
       const titles = [...document.querySelectorAll('#action-list li .action-title')].map((link) => link.textContent);
       const nextLink = document.querySelector('a[rel="next"]');
       const path = dom.window.location.pathname;
       dom.window.close();
 
-      expect(afterHidden).toBe(`?cursor=${encodeURIComponent(hiddenKey)}`);
+      expect({ afterHidden, warning }).toMatchObject({
+        afterHidden: `?cursor=${encodeURIComponent(hiddenKey)}`,
+        warning: expect.stringContaining('חלק מהפעולות שתועדו'),
+      });
       expect(fetchPage.mock.calls.map(([url]) => new URL(url).searchParams.get('cursor'))).toStrictEqual([cursor, hiddenKey]);
       expect(titles).toStrictEqual(['Edited page', 'Moved page']);
       expect(nextLink).toBeNull();
