@@ -193,6 +193,27 @@ describe('wiki bot run history', () => {
       expect(withoutRunMarker(addRunMarker('/* section */', runId, 'sapper-runs'))).toBe('/* section */');
     });
 
+    it('uses an English marker for Wikidata and recognizes both languages', async () => {
+      const englishMarker = `[[:toolforge:sapper-runs/run/${runId}|Run details]]`;
+      const summary = '/* wbsetclaim-update:2||1 */ Update elevation';
+      const stamped = addRunMarker(summary, runId, 'sapper-runs', 'www.wikidata.org');
+
+      expect(stamped).toBe(`${summary} · ${englishMarker}`);
+      expect(summaryRunId(stamped)).toBe(runId);
+      expect(withoutRunMarker(stamped)).toBe(summary);
+      expect(summaryRunId(englishMarker.slice(0, -1))).toBeUndefined();
+      expect(summaryRunId(`${summary} · ${marker}`)).toBe(runId);
+      expect(withoutRunMarker(`${summary} · ${marker}`)).toBe(summary);
+      expect(addRunMarker(summary, runId, 'sapper-runs', site)).toBe(`${summary} · ${marker}`);
+
+      await withRun(runId, () => {
+        const params = new URLSearchParams({ action: 'wbsetclaim', summary });
+        const request = trackWrite('https://www.wikidata.org/w/api.php', '', 'POST', params, wikiActor);
+        expect(request?.params.get('summary')).toBe(stamped);
+        expect(params.get('summary')).toBe(summary);
+      });
+    });
+
     it('recognizes and removes the old linked marker at the start or after a section', () => {
       expect([
         summaryRunId(legacyMarker),
