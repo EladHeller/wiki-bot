@@ -56,3 +56,20 @@ jobs:
 
       - name: Run ESLint
         run: npm run lint:test
+
+      - name: Test smoke harness
+        run: node --test scripts/smoke-harness-check.mjs
+
+      - name: Package production ZIP for Lambda smoke test
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        run: sh build/smoke-test-package.sh
+
+      - name: Upload production ZIP for Lambda smoke test
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@v7
+        with:
+          name: lambda-smoke-${{ github.run_attempt }}
+          path: lambda-smoke.zip
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

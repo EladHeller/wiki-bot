@@ -1,0 +1,60 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Isolated wiki-bot production dependency smoke test
+
+Resources:
+  SmokeExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+
+  SmokeFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: wiki-bot-smoke-test
+      Runtime: nodejs26.x
+      Handler: dist/smoke-test.main
+      Role: !GetAtt SmokeExecutionRole.Arn
+      Timeout: 30
+      MemorySize: 1024
+      ReservedConcurrentExecutions: 1
+      Code:
+        ZipFile: |
+          exports.main = async () => { throw new Error('Smoke test package not uploaded'); };
+
+  SmokeCiRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: repo:EladHeller/wiki-bot:ref:refs/heads/master
+      Policies:
+        - PolicyName: SmokeFunctionOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - lambda:GetFunctionConfiguration
+                  - lambda:UpdateFunctionCode
+                  - lambda:InvokeFunction
+                Resource: !GetAtt SmokeFunction.Arn
+
+Outputs:
+  RoleArn:
+    Value: !GetAtt SmokeCiRole.Arn
+  FunctionName:
+    Value: !Ref SmokeFunction
