@@ -30,6 +30,8 @@ is never executed by the bot.
   The invocation may override those defaults. When a series argument is present, the preceding
   and following values are qualifiers of the series statement and are excluded from direct maps.
 
+Image slots use only the unmodified `-ויקינתונים` argument; other modifiers are only supported
+for regular rows. Unsupported image property declarations remain in the report.
 Image slots and row labels resolve to the referenced user parameter where possible. Parameter
 aliases are converted to their canonical TemplateData names before comparing or proposing mappings.
 A missing or unparsable core module aborts report generation. Optional modules whose source
@@ -42,7 +44,9 @@ The report separates safe additions from cases that need a human decision:
 
 - Conditional mappings fetched only when the parameter is `+` (for example עיסוק and מעסיק in the
   personality profile, or `-ויקינתונים-מפורש`) are not proposed as additions, because a wizard
-  placeholder would imply fetching when empty. Navigation inside a conditional parser-function
+  placeholder would imply fetching when empty. Field-specific guards on the Lua helper's fetch-disable
+  argument are also conditional (for example, the religious-leader guard on P140).
+  Navigation inside a conditional parser-function
   branch is likewise reported as conditional.
 - Properties that feed multiple parameters, such as P26 and P451 for בן זוג/בת זוג, are reported
   as ambiguous, including when an existing mapping uses one of the targets.
