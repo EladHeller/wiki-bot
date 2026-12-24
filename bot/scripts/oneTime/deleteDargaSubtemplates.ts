@@ -8,9 +8,10 @@ const KEEP_TITLES = [
   'תבנית:דרגה/קישורים',
   'תבנית:דרגה/רשימת הדרגות',
 ];
-const DELETE_REASON = 'דף משנה של תבנית:דרגה שאוחד ב[[תבנית:דרגה/קבצים]] וב[[תבנית:דרגה/קישורים]]; [[ויקיפדיה:בוט/בקשות]]';
-const CATEGORY_DELETE_REASON = 'קטגוריה ריקה לאחר מחיקת דפי המשנה של תבנית:דרגה; [[ויקיפדיה:בוט/בקשות]]';
-const TALK_DELETE_REASON = 'דף שיחה של דף משנה של תבנית:דרגה שנמחק לאחר איחודו ב[[תבנית:דרגה/קבצים]] וב[[תבנית:דרגה/קישורים]]; [[ויקיפדיה:בוט/בקשות]]';
+const REQUEST_TITLE = 'ויקיפדיה:בוט/בקשות';
+const REQUEST_SECTION = 'מחיקת תבניות משנה שאינן בשימוש לפי תבנית דרגה';
+const REQUEST_FALLBACK_OLDID = 44443396;
+const REPORT_TITLE = 'משתמש:Sapper-bot/מחיקת דפי המשנה של תבנית דרגה';
 
 type CategoryMembers = Map<string, string[]>;
 
@@ -42,6 +43,20 @@ function switchKeys(content: string): Set<string> {
     .map((line) => /^\|([^=|]+?)(?:\s*=.*)?$/.exec(line)?.[1]?.trim())
     .filter((key): key is string => Boolean(key));
   return new Set(keys);
+}
+
+async function requestLink(api: IWikiApi): Promise<string> {
+  let oldid = REQUEST_FALLBACK_OLDID;
+  try {
+    const { content, revid } = await api.articleContent(REQUEST_TITLE);
+    if (content.includes(REQUEST_SECTION)) {
+      oldid = revid;
+    }
+  } catch {
+    // keep the fallback oldid
+  }
+  const anchor = REQUEST_SECTION.replace(/ /g, '_');
+  return `[[מיוחד:קישור קבוע/${oldid}#${anchor}|${REQUEST_TITLE}]]`;
 }
 
 async function validateCandidates(api: IWikiApi, candidates: WikiPage[]) {
@@ -164,10 +179,13 @@ async function deleteTitles(
   api: IWikiApi,
   titles: string[],
   reason: string,
+  dryRun: boolean,
 ): Promise<{ deleted: string[], failed: string[] }> {
   const results = await promiseSequence(10, titles.map((title) => async () => {
     try {
-      await api.deletePage(title, reason);
+      if (!dryRun) {
+        await api.deletePage(title, reason);
+      }
       return { title, deleted: true };
     } catch {
       return { title, deleted: false };
@@ -179,7 +197,43 @@ async function deleteTitles(
   };
 }
 
-export default async function deleteDargaSubtemplates(api: IWikiApi) {
+function reportSection(title: string, titles: string[]): string {
+  const list = titles.map((pageTitle) => `* [[:${pageTitle}]]`).join('\n');
+  return `== ${title} (${titles.length}) ==\n${list}`;
+}
+
+async function writeDryRunReport(
+  api: IWikiApi,
+  subpagesToDelete: string[],
+  talkPagesToDelete: string[],
+  categoriesToDelete: string[],
+  links: Map<string, string[]>,
+  request: string,
+) {
+  const externalLinksList = [...links.entries()]
+    .map(([title, sources]) => `* [[:${title}]] ← ${sources.map((source) => `[[:${source}]]`).join(', ')}`)
+    .join('\n');
+  const content = [
+    `ריצה יבשה של מחיקת דפי המשנה של [[:תבנית:דרגה]] לפי ${request}. לא נמחק דבר; `
+    + 'אלה הדפים שהיו נמחקים בריצת אמת.',
+    reportSection('נשמרים', KEEP_TITLES),
+    reportSection('דפי משנה שיימחקו', subpagesToDelete),
+    reportSection('דפי שיחה שיימחקו', talkPagesToDelete),
+    reportSection('קטגוריות שיימחקו', categoriesToDelete),
+    `== קישורים נכנסים מחוץ לקבוצת המחיקה (${links.size}) ==\n${externalLinksList}`,
+  ].join('\n\n');
+  const summary = `דוח ריצה יבשה: מחיקת דפי המשנה של תבנית:דרגה; ${request}`;
+  const [info] = await api.info([REPORT_TITLE]);
+  if (info.lastrevid) {
+    await api.edit(REPORT_TITLE, summary, content, info.lastrevid);
+  } else {
+    await api.create(REPORT_TITLE, summary, content);
+  }
+  console.log(`Dry run report written to ${REPORT_TITLE}`);
+}
+
+export default async function deleteDargaSubtemplates(api: IWikiApi, dryRun = false) {
+  console.log(dryRun ? 'Dry run: nothing will be deleted' : 'Real run: pages will be deleted');
   const [pages, talkPages] = await Promise.all([subpages(api, 10), subpages(api, 11)]);
   const missingKeep = KEEP_TITLES.filter((title) => !pages.some((page) => page.title === title));
   if (missingKeep.length > 0) {
@@ -192,11 +246,8 @@ export default async function deleteDargaSubtemplates(api: IWikiApi) {
   const keepTalkTitles = KEEP_TITLES.map((title) => `שיחת ${title}`);
   const talkCandidates = talkPages.filter((page) => !keepTalkTitles.includes(page.title));
   console.log(`Talk pages to delete: ${talkCandidates.length}\n${talkCandidates.map((page) => page.title).join('\n')}`);
-  if (candidates.length === 0 && talkCandidates.length === 0) {
-    return;
-  }
-
   await validateCandidates(api, candidates);
+  const request = await requestLink(api);
 
   const links = await externalLinks(api, candidates);
   console.log(`Candidates linked from outside the deletion set: ${links.size}`);
@@ -234,9 +285,10 @@ export default async function deleteDargaSubtemplates(api: IWikiApi) {
   const { deleted, failed } = await deleteTitles(
     api,
     candidates.map((page) => page.title),
-    DELETE_REASON,
+    `דף משנה של תבנית:דרגה שאוחד ב[[תבנית:דרגה/קבצים]] וב[[תבנית:דרגה/קישורים]]; ${request}`,
+    dryRun,
   );
-  console.log(`Deleted ${deleted.length} subpages, failed ${failed.length}`);
+  console.log(`${dryRun ? 'Would delete' : 'Deleted'} ${deleted.length} subpages, failed ${failed.length}`);
   if (failed.length > 0) {
     console.log(`Failed:\n${failed.join('\n')}`);
   }
@@ -245,17 +297,31 @@ export default async function deleteDargaSubtemplates(api: IWikiApi) {
   const talkToDelete = talkCandidates
     .map((page) => page.title)
     .filter((title) => !failedTitles.has(title.slice('שיחת '.length)));
-  const talkResult = await deleteTitles(api, talkToDelete, TALK_DELETE_REASON);
-  console.log(`Deleted ${talkResult.deleted.length} talk pages, failed ${talkResult.failed.length}`);
+  const talkResult = await deleteTitles(
+    api,
+    talkToDelete,
+    `דף שיחה של דף משנה של תבנית:דרגה שנמחק לאחר איחודו ב[[תבנית:דרגה/קבצים]] וב[[תבנית:דרגה/קישורים]]; ${request}`,
+    dryRun,
+  );
+  console.log(`${dryRun ? 'Would delete' : 'Deleted'} ${talkResult.deleted.length} talk pages, failed ${talkResult.failed.length}`);
   if (talkResult.failed.length > 0) {
     console.log(`Failed talk pages:\n${talkResult.failed.join('\n')}`);
   }
 
   const empty = await emptyCategories(api, candidates, new Set(deleted), membersCache);
-  const categoryResult = await deleteTitles(api, empty, CATEGORY_DELETE_REASON);
-  console.log(`Deleted ${categoryResult.deleted.length} empty categories, failed ${categoryResult.failed.length}`);
+  const categoryResult = await deleteTitles(
+    api,
+    empty,
+    `קטגוריה ריקה לאחר מחיקת דפי המשנה של תבנית:דרגה; ${request}`,
+    dryRun,
+  );
+  console.log(`${dryRun ? 'Would delete' : 'Deleted'} ${categoryResult.deleted.length} empty categories, failed ${categoryResult.failed.length}`);
   if (categoryResult.failed.length > 0) {
     console.log(`Failed categories:\n${categoryResult.failed.join('\n')}`);
+  }
+
+  if (dryRun) {
+    await writeDryRunReport(api, deleted, talkResult.deleted, categoryResult.deleted, links, request);
   }
 
   if (failed.length > 0 || talkResult.failed.length > 0 || categoryResult.failed.length > 0) {
