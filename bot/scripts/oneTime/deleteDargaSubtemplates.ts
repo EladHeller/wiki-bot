@@ -1,5 +1,5 @@
 import { WikiPage } from '../../types';
-import { promiseSequence } from '../../utilities';
+import { asyncGeneratorMapWithSequence, promiseSequence } from '../../utilities';
 import { IWikiApi } from '../../wiki/WikiApi';
 
 const PREFIX = 'תבנית:דרגה/';
@@ -14,24 +14,15 @@ const TALK_DELETE_REASON = 'דף שיחה של דף משנה של תבנית:ד�
 
 type CategoryMembers = Map<string, string[]>;
 
-async function collect<T>(generator: AsyncGenerator<T[], void, void>): Promise<T[]> {
-  const results: T[] = [];
-  for await (const batch of generator) {
-    results.push(...batch);
-  }
-  return results;
-}
-
 async function subpages(api: IWikiApi, namespace: number): Promise<WikiPage[]> {
   const path = '?action=query&format=json&generator=allpages'
     + `&gapnamespace=${namespace}&gapprefix=${encodeURIComponent('דרגה/')}&gaplimit=500`
     + '&prop=categories&cllimit=max';
-  const pages = await collect<WikiPage>(api.continueQuery(
+  const byTitle = new Map<string, WikiPage>();
+  await asyncGeneratorMapWithSequence(1, api.continueQuery(
     path,
     (result) => Object.values(result?.query?.pages ?? {}),
-  ));
-  const byTitle = new Map<string, WikiPage>();
-  pages.forEach((page) => {
+  ), (page: WikiPage) => async () => {
     const existing = byTitle.get(page.title);
     if (existing) {
       const categories = new Map(
@@ -86,11 +77,10 @@ async function externalLinks(api: IWikiApi, candidates: WikiPage[]): Promise<Map
     const titles = candidates.slice(index, index + 20).map((page) => page.title);
     const path = '?action=query&format=json&prop=linkshere&lhlimit=max&lhprop=title'
       + `&titles=${encodeURIComponent(titles.join('|'))}`;
-    const pages = await collect<any>(api.continueQuery(
+    await asyncGeneratorMapWithSequence(1, api.continueQuery(
       path,
       (result) => Object.values(result?.query?.pages ?? {}),
-    ));
-    pages.forEach((page) => {
+    ), (page: any) => async () => {
       (page.linkshere ?? [])
         .map((link: WikiPage) => link.title)
         .filter((title: string) => !candidateTitles.has(title))
@@ -108,11 +98,11 @@ async function externalLinks(api: IWikiApi, candidates: WikiPage[]): Promise<Map
 async function categoryMembers(api: IWikiApi, category: string): Promise<string[]> {
   const path = '?action=query&format=json&list=categorymembers&cmlimit=500&cmprop=title'
     + `&cmtitle=${encodeURIComponent(category)}`;
-  const members = await collect<WikiPage>(api.continueQuery(
+  const members = await asyncGeneratorMapWithSequence(50, api.continueQuery(
     path,
     (result) => result?.query?.categorymembers ?? [],
-  ));
-  return members.map((member) => member.title);
+  ), (member: WikiPage) => async () => member.title);
+  return members.filter((title): title is string => Boolean(title));
 }
 
 async function parentCategories(api: IWikiApi, categories: string[]): Promise<string[]> {
@@ -121,11 +111,10 @@ async function parentCategories(api: IWikiApi, categories: string[]): Promise<st
     const titles = categories.slice(index, index + 20);
     const path = '?action=query&format=json&prop=categories&cllimit=max'
       + `&titles=${encodeURIComponent(titles.join('|'))}`;
-    const pages = await collect<WikiPage>(api.continueQuery(
+    await asyncGeneratorMapWithSequence(1, api.continueQuery(
       path,
       (result) => Object.values(result?.query?.pages ?? {}),
-    ));
-    pages.forEach((page) => {
+    ), (page: WikiPage) => async () => {
       (page.categories ?? []).forEach((category) => parents.add(category.title));
     });
   }
