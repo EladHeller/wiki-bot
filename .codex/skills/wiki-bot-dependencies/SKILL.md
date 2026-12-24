@@ -11,8 +11,8 @@ Production code runs on **AWS Lambda Node.js 26** (`nodejs26.x`). Dependencies m
 
 ## jsdom (known regression)
 
-- Pinned stable range: `^26.1.0` (see `package.json`)
-- `jsdom@28+` caused `ERR_REQUIRE_ESM` in Lambda; treat jsdom upgrades as high risk
+- `jsdom@28+` is CommonJS but require()s ESM-only dependencies, and Lambda disables require(esm), so it fails there with `ERR_REQUIRE_ESM`
+- `build/build.sh` therefore bundles jsdom into a single CommonJS file (`build/bundle-jsdom.sh`, esbuild) inside the deployment ZIP; keep that step when upgrading jsdom, and check the sync XHR worker copy still works
 
 ## Required validation
 
