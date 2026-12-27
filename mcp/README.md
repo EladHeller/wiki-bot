@@ -36,7 +36,11 @@ No resources should be deployed until the account allowance has been checked.
    (chosen private login) and `WIKI_MCP_WIKIMEDIA_USERNAME` (the exact Wikimedia
    account name). They are passed as deployment parameters and never hardcoded.
    The contact URL is derived from the repository context. Run the manual
-   `Deploy Wikipedia MCP` workflow on master with a unique Cognito domain prefix. The production deployment role must be authorized for the
+   `Deploy Wikipedia MCP` workflow on master with a unique Cognito domain prefix.
+   Leave `chatgpt_callback` empty on the initial deployment to use the template's
+   bootstrap default, and on subsequent deployments to preserve the current stack
+   value. Supply the exact redirect URI only when intentionally changing it.
+   The production deployment role must be authorized for the
    resources in this stack; if it is not, have an administrator deploy the
    rendered template from a trusted checkout instead (do not expand the normal
    bot role automatically).
@@ -47,7 +51,8 @@ No resources should be deployed until the account allowance has been checked.
    public client ID, no client secret, and the output `OAuthScope` if requested.
    The dedicated app client uses authorization code + PKCE, not client credentials.
    If ChatGPT displays a callback-ID-specific redirect URI, rerun the workflow
-   with that exact URL before linking. Never use a Wikimedia access token to
+   with that exact URL as `chatgpt_callback` before linking. Do not update the stack
+   or the Cognito client directly. Never use a Wikimedia access token to
    authenticate to the MCP server.
 5. Link Cognito. Verify OAuth discovery and authorization in the client;
    Cognito issues a resource-bound access token for the MCP URL, and both
