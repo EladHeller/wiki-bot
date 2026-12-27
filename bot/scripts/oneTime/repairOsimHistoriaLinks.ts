@@ -5,6 +5,7 @@ import { IWikiApi } from '../../wiki/WikiApi';
 import { findTemplates, getTemplateData, templateFromTemplateData } from '../../wiki/newTemplateParser';
 import {
   Episode, sitePath, normalizeTitle, matchEpisode, transcriptLength, replaceDirectUrl, isArchiveUrl, hasWaybackLink,
+  REPAIR_REQUEST_HEADERS,
 } from './osimHistoriaRepairCore';
 
 const ROOT = 'https://osimhistoria.com';
@@ -35,7 +36,7 @@ async function request(url: string, method = 'GET'): Promise<Response> {
   return fetch(url, {
     method,
     signal: AbortSignal.timeout(20000),
-    headers: { 'User-Agent': 'Sapper-bot (Hebrew Wikipedia link repair; https://he.wikipedia.org/wiki/משתמש:Sapper-bot)' },
+    headers: REPAIR_REQUEST_HEADERS,
   });
 }
 
