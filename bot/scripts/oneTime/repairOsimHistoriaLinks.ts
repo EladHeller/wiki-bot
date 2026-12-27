@@ -8,10 +8,14 @@ import {
   REPAIR_REQUEST_HEADERS, WaybackKind, WaybackCapture, waybackIndexUrl, selectWaybackCapture,
   WaybackRequester, WaybackRateLimitError, createWaybackRequester, shouldInspectArchive, citationTitles, readableTarget,
 } from './osimHistoriaRepairCore';
+import {
+  ArchiveEntry, prepareArchiveEntries, inspectArchivedLink, replaceWithArchive,
+} from './osimHistoriaArchiveCore';
 
 const ROOT = 'https://osimhistoria.com';
 const REPORT = 'osim-historia-repair.json';
 const REMAINING_REPORT = 'osim-historia-repair-remaining.json';
+const ARCHIVE_REPORT = 'osim-historia-repair-archive.json';
 const SUMMARY = 'תיקון קישורים שבורים לרשת עושים היסטוריה';
 const OLD_TEMPLATE = 'עושים היסטוריה';
 
@@ -26,11 +30,13 @@ type Decision = {
 type PagePlan = { title: string; revid: number; before: string; after: string };
 type Report = {
   complete: boolean;
-  archiveMode: 'index-only' | 'inspect-content' | 'live-only';
+  archiveMode: 'index-only' | 'inspect-content' | 'live-only' | 'archive-only';
   decisions: { url: string; pages: string[]; decision: Decision }[];
   pages: PagePlan[];
   manual: { page: string; url?: string; reason: string }[];
 };
+
+type ArchiveReport = Omit<Report, 'decisions'> & { decisions: ArchiveEntry[] };
 
 const wait = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
@@ -436,4 +442,85 @@ export async function repairRemainingOsimHistoriaLinks(api: IWikiApi, apply = fa
     return;
   }
   await applyReport(api, REMAINING_REPORT);
+}
+
+async function loadArchiveCheckpoint(): Promise<ArchiveEntry[]> {
+  try {
+    const report = JSON.parse(await fs.readFile(ARCHIVE_REPORT, 'utf8')) as ArchiveReport;
+    if (report.archiveMode !== 'archive-only') throw new Error('Unexpected archive report mode');
+    return report.decisions;
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+async function saveArchiveCheckpoint(report: ArchiveReport) {
+  const temp = `${ARCHIVE_REPORT}.tmp`;
+  await fs.writeFile(temp, JSON.stringify(report, null, 2));
+  await fs.rename(temp, ARCHIVE_REPORT);
+}
+
+async function planArchiveChanges(api: IWikiApi, report: ArchiveReport) {
+  const pages = new Map<string, { title: string; revid: number; before: string; after: string }>();
+  for (const { url, pages: titles, decision } of report.decisions) {
+    if (!decision.target || decision.status !== 'archive') continue;
+    for (const title of titles) {
+      let page = pages.get(title);
+      if (!page) {
+        const { content, revid } = await api.articleContent(title);
+        page = {
+          title, revid, before: content, after: content,
+        };
+        pages.set(title, page);
+      }
+      const after = replaceWithArchive(page.after, title, url, decision.target);
+      if (after === page.after) {
+        report.manual.push({ page: title, url, reason: 'Existing archive or URL not safely replaceable in source' });
+      }
+      page.after = after;
+    }
+  }
+  report.pages.push(...[...pages.values()].filter((page) => page.before !== page.after));
+}
+
+export async function repairArchivedOsimHistoriaLinks(api: IWikiApi, apply = false) {
+  if (apply) {
+    await applyReport(api, ARCHIVE_REPORT);
+    return;
+  }
+  const source = await loadReport(REMAINING_REPORT);
+  const urls = await inventory(api);
+  const checkpoint = await loadArchiveCheckpoint();
+  const report: ArchiveReport = {
+    complete: false,
+    archiveMode: 'archive-only',
+    decisions: prepareArchiveEntries(source.decisions, urls, checkpoint),
+    pages: [],
+    manual: [],
+  };
+  const requestWayback = createWaybackRequester(async (url) => {
+    await wait(3000);
+    return fetch(url, {
+      headers: REPAIR_REQUEST_HEADERS,
+      signal: AbortSignal.timeout(20000),
+      redirect: 'manual',
+    });
+  });
+  await saveArchiveCheckpoint(report);
+  for (const entry of report.decisions) {
+    const { url, decision } = entry;
+    if (!decision.archive || !decision.retryable) continue;
+    entry.decision = await inspectArchivedLink(url, decision.archive, requestWayback);
+    console.log(entry.decision.status, url, entry.decision.reason);
+    await saveArchiveCheckpoint(report);
+    if (entry.decision.rateLimited) {
+      console.log(`Archive scan paused. Resume with the same function after Retry-After: ${entry.decision.reason}`);
+      return;
+    }
+  }
+  await planArchiveChanges(api, report);
+  report.complete = true;
+  await saveArchiveCheckpoint(report);
+  console.log(`Report: ${ARCHIVE_REPORT}; ${report.pages.length} proposed page edits`);
 }
