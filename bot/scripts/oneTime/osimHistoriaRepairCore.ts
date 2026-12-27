@@ -56,6 +56,29 @@ export function selectWaybackCapture(rows: string[][], url: string, kind: Waybac
   return latest ? { timestamp: latest[0], original: latest[1] } : undefined;
 }
 
+export type WaybackRequester = (url: string) => Promise<Response>;
+
+export class WaybackRateLimitError extends Error {}
+
+export function createWaybackRequester(transport: WaybackRequester): WaybackRequester {
+  let blocked: string | undefined;
+  return async (url) => {
+    if (blocked) throw new WaybackRateLimitError(blocked);
+    const response = await transport(url);
+    if (response.status === 429) {
+      const retryAfter = response.headers.get('retry-after');
+      const retryInfo = retryAfter ? `; Retry-After: ${retryAfter}` : '';
+      blocked = `Wayback HTTP 429${retryInfo}; archive requests deferred for the rest of this run`;
+      throw new WaybackRateLimitError(blocked);
+    }
+    return response;
+  };
+}
+
+export function shouldInspectArchive(url: string, enabled: boolean): boolean {
+  return enabled && (sitePath(url)?.split('/').length ?? 0) > 1;
+}
+
 export function isArchiveUrl(url: string, replayOnly = false): boolean {
   try {
     const parsed = new URL(url);
