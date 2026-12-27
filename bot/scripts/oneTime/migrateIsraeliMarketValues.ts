@@ -9,7 +9,7 @@ import { IWikiApi } from '../../wiki/WikiApi';
 import migrateMarketValueArticle from './marketValueArticleMigration';
 
 const switchName = '#switch: {{{ID}}}';
-const idParam = '{{{1|{{{ID|}}}}}}';
+const idParam = '{{{ID|{{{1|}}}}}}';
 const readValue = (suffix = '') => `{{${dataTitle}|ID=${idParam}${suffix}}}`;
 const dateBranch = `|תאריך=${readValue('/date')}`;
 
@@ -35,7 +35,13 @@ export function migrateWrapper(content: string) {
   const [block, inner] = includes[0];
   const call = findTemplate(inner, dataTitle, templateTitle);
   const params = getTemplateKeyValueData(call);
-  if (!/^\{\{\{ID\|?\}\}\}$/.test(params.ID) || Object.keys(params).length !== 1) {
+  const supportedIds = [
+    '{{{ID}}}',
+    '{{{ID|}}}',
+    '{{{ID|{{{1}}}}}}',
+    idParam,
+  ];
+  if (!supportedIds.includes(params.ID) || Object.keys(params).length !== 1) {
     throw new Error('Unexpected market-cap data invocation');
   }
   const original = inner.replace(call, () => readValue());
