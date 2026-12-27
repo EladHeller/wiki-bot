@@ -20,6 +20,7 @@ Hebrew Wikipedia/Wikidata bot on AWS Lambda (`nodejs26.x`). Read `package.json`,
 
 ## AWS costs
 
+- Change infrastructure and configuration through repository code and its existing CI/CD workflows. Never make direct production changes when they can be made through code, even to resolve an incident or configuration error.
 - When asking the user to reconnect the AWS account, explain which AWS operation requires it and why before or alongside the request.
 - Verify pricing, idle and peak usage, and the account's remaining Free Tier before introducing AWS resources. State the expected cost and what may incur charges.
 

@@ -10,9 +10,8 @@ on:
         required: true
         type: string
       chatgpt_callback:
-        description: Exact ChatGPT OAuth redirect URI
-        required: true
-        default: https://chatgpt.com/connector_platform_oauth_redirect
+        description: Exact ChatGPT OAuth redirect URI (leave empty to preserve existing value)
+        required: false
         type: string
 jobs:
   deploy:
@@ -41,16 +40,4 @@ jobs:
           COGNITO_OWNER: ${{ secrets.WIKI_MCP_COGNITO_USERNAME }}
           WIKIMEDIA_OWNER: ${{ secrets.WIKI_MCP_WIKIMEDIA_USERNAME }}
           CONTACT_URL: ${{ github.server_url }}/${{ github.repository }}
-        run: |
-          if [[ -z "$COGNITO_OWNER" || -z "$WIKIMEDIA_OWNER" ]]; then
-            echo "Configure both required owner username secrets before deployment." >&2
-            exit 1
-          fi
-          aws cloudformation validate-template --template-body file:///tmp/wiki-bot-mcp.yaml
-          aws cloudformation deploy --stack-name wiki-bot-mcp \
-            --template-file /tmp/wiki-bot-mcp.yaml --capabilities CAPABILITY_IAM \
-            --no-fail-on-empty-changeset --parameter-overrides \
-            "CognitoDomainPrefix=$DOMAIN_PREFIX" "ChatGPTCallback=$CHATGPT_CALLBACK" \
-            "OwnerUsername=$COGNITO_OWNER" "WikimediaOwnerUsername=$WIKIMEDIA_OWNER" \
-            "WikimediaContactUrl=$CONTACT_URL"
-          aws cloudformation describe-stacks --stack-name wiki-bot-mcp --query 'Stacks[0].Outputs'
+        run: bash mcp/deploy.sh
