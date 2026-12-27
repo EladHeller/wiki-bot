@@ -16,6 +16,46 @@ export function sitePath(url: string): string | undefined {
   }
 }
 
+export type WaybackKind = 'html' | 'audio';
+export type WaybackCapture = { timestamp: string; original: string };
+
+const CDX_FIELDS = 'timestamp,original,statuscode,mimetype';
+
+export function waybackIndexUrl(url: string, kind: WaybackKind): string {
+  const lookup = new URL('https://web.archive.org/cdx/search/cdx');
+  lookup.searchParams.set('url', url);
+  lookup.searchParams.set('matchType', 'exact');
+  lookup.searchParams.set('output', 'json');
+  lookup.searchParams.set('fl', CDX_FIELDS);
+  lookup.searchParams.append('filter', 'statuscode:200');
+  lookup.searchParams.append('filter', kind === 'audio' ? 'mimetype:audio/.*' : 'mimetype:text/html');
+  lookup.searchParams.set('collapse', 'digest');
+  lookup.searchParams.set('limit', '-5');
+  return lookup.href;
+}
+
+export function selectWaybackCapture(rows: string[][], url: string, kind: WaybackKind): WaybackCapture | undefined {
+  if (!Array.isArray(rows)) throw new Error('Unexpected CDX response');
+  if (!rows.length) return undefined;
+  const [header, ...captures] = rows;
+  if (header.join(',') !== CDX_FIELDS) throw new Error('Unexpected CDX response fields');
+
+  const requested = new URL(url);
+  const requestedPath = sitePath(url);
+  const matching = captures.filter(([timestamp, original, status, mime]) => {
+    if (!/^\d{14}$/.test(timestamp) || status !== '200') return false;
+    const validMime = kind === 'audio' ? /^audio\//.test(mime) : mime === 'text/html';
+    if (!validMime) return false;
+    const captured = new URL(original);
+    const exact = captured.href === requested.href;
+    return exact || (kind === 'html' && requestedPath !== undefined
+      && sitePath(original) === requestedPath && captured.search === requested.search);
+  }).sort((a, b) => b[0].localeCompare(a[0]));
+
+  const [latest] = matching;
+  return latest ? { timestamp: latest[0], original: latest[1] } : undefined;
+}
+
 export function isArchiveUrl(url: string, replayOnly = false): boolean {
   try {
     const parsed = new URL(url);

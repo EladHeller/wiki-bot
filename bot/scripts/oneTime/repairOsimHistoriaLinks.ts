@@ -5,7 +5,7 @@ import { IWikiApi } from '../../wiki/WikiApi';
 import { findTemplates, getTemplateData, templateFromTemplateData } from '../../wiki/newTemplateParser';
 import {
   Episode, sitePath, normalizeTitle, matchEpisode, transcriptLength, replaceDirectUrl, isArchiveUrl, hasWaybackLink,
-  REPAIR_REQUEST_HEADERS,
+  REPAIR_REQUEST_HEADERS, WaybackKind, WaybackCapture, waybackIndexUrl, selectWaybackCapture,
 } from './osimHistoriaRepairCore';
 
 const ROOT = 'https://osimhistoria.com';
@@ -31,10 +31,9 @@ type Report = {
 
 const wait = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
-async function request(url: string, method = 'GET'): Promise<Response> {
+async function request(url: string): Promise<Response> {
   await wait(isArchiveUrl(url) ? 750 : 200);
   return fetch(url, {
-    method,
     signal: AbortSignal.timeout(20000),
     headers: REPAIR_REQUEST_HEADERS,
   });
@@ -97,26 +96,17 @@ async function verifyEpisode(episode: Episode): Promise<boolean> {
     && normalizeTitle(pageTitle(document)) === normalizeTitle(episode.title);
 }
 
+async function findArchivedCapture(url: string, kind: WaybackKind): Promise<WaybackCapture | undefined> {
+  const response = await request(waybackIndexUrl(url, kind));
+  if (!response.ok) throw new Error(`Wayback CDX HTTP ${response.status}`);
+  return selectWaybackCapture(await response.json() as string[][], url, kind);
+}
+
 async function archiveEpisode(url: string): Promise<{ title?: string; decision: Decision }> {
-  const lookup = new URL('https://archive.org/wayback/available');
-  lookup.searchParams.set('url', url);
-  lookup.searchParams.set('timestamp', '20240229');
-  const response = await request(lookup.href);
-  if (!response.ok) throw new Error(`Wayback lookup HTTP ${response.status}`);
-  const json = await response.json() as {
-    archived_snapshots?: { closest?: { available?: boolean; status?: string; url?: string; timestamp?: string } };
-  };
-  const snapshot = json.archived_snapshots?.closest;
-  if (!snapshot?.available || snapshot.status !== '200' || !snapshot.url || !snapshot.timestamp) {
-    return { decision: { status: 'unresolved', reason: 'No successful archived snapshot' } };
-  }
-  const match = snapshot.url.match(/^https?:\/\/web\.archive\.org\/web\/(\d{14})\/(https?:\/\/.+)$/);
-  if (!match || match[1] !== snapshot.timestamp || sitePath(match[2]) !== sitePath(url)
-    || new URL(match[2]).search !== new URL(url).search) {
-    return { decision: { status: 'unresolved', reason: 'Archive snapshot is not the exact original page' } };
-  }
-  const archive = `https://web.archive.org/web/${match[1]}/${match[2]}`;
-  const raw = `https://web.archive.org/web/${match[1]}id_/${match[2]}`;
+  const snapshot = await findArchivedCapture(url, 'html');
+  if (!snapshot) return { decision: { status: 'unresolved', reason: 'No successful HTML capture in CDX index' } };
+  const archive = `https://web.archive.org/web/${snapshot.timestamp}/${snapshot.original}`;
+  const raw = `https://web.archive.org/web/${snapshot.timestamp}id_/${snapshot.original}`;
   const page = await request(raw);
   if (!page.ok) throw new Error(`Wayback replay HTTP ${page.status}`);
   // Do not accept a redirect to a different capture or page.
@@ -139,22 +129,20 @@ async function archiveEpisode(url: string): Promise<{ title?: string; decision: 
       },
     };
   }
-  // HEAD only: a playable audio capture is useful even when no transcript survives.
+  // Check the audio resource in the CDX index, without downloading or probing audio.
   const media = [...document.querySelectorAll<HTMLAudioElement | HTMLSourceElement>('audio[src], audio source[src]')];
   for (const item of media.slice(0, 3)) {
     const src = item.getAttribute('src');
     if (!src) continue;
-    const original = new URL(src, match[2]);
+    const original = new URL(src, snapshot.original);
     if (!['http:', 'https:'].includes(original.protocol)) continue;
-    const archivedMedia = `https://web.archive.org/web/${match[1]}id_/${original.href}`;
     try {
-      const audio = await request(archivedMedia, 'HEAD');
-      if (audio.ok && new URL(audio.url).hostname === 'web.archive.org'
-        && /^audio\//i.test(audio.headers.get('content-type') ?? '')) {
+      const audio = await findArchivedCapture(original.href, 'audio');
+      if (audio) {
         return {
           title,
           decision: {
-            status: 'archive', target: archive, archive, reason: 'Archived audio URL returned an audio MIME type',
+            status: 'archive', target: archive, archive, reason: 'CDX indexes a successful audio capture; playback not tested',
           },
         };
       }
@@ -163,7 +151,7 @@ async function archiveEpisode(url: string): Promise<{ title?: string; decision: 
       console.warn('Could not verify archived audio:', String(error));
     }
   }
-  return { title, decision: { status: 'unresolved', archive, reason: `Only ${words} substantial words; no verified audio` } };
+  return { title, decision: { status: 'unresolved', archive, reason: `Only ${words} substantial words; no successful audio capture in CDX` } };
 }
 
 function externalTitles(content: string, url: string): string[] {
