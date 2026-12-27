@@ -1,0 +1,209 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private read-only Wikipedia MCP endpoint (on demand)
+Parameters:
+  CognitoDomainPrefix:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9-]{1,61}[a-z0-9]'
+  ChatGPTCallback:
+    Type: String
+    Default: https://chatgpt.com/connector_platform_oauth_redirect
+    AllowedPattern: 'https://chatgpt\.com/(connector_platform_oauth_redirect|connector/oauth/[a-zA-Z0-9_-]+)'
+  WikiCredentialsParameter:
+    Type: String
+    Default: /wiki-bot/mcp/wikimedia-oauth
+    AllowedPattern: '/wiki-bot/mcp/[a-zA-Z0-9_.-]+'
+  OwnerUsername:
+    Type: String
+    MinLength: 1
+    NoEcho: true
+  WikimediaOwnerUsername:
+    Type: String
+    MinLength: 1
+    NoEcho: true
+  WikimediaContactUrl:
+    Type: String
+    AllowedPattern: 'https://[^\s]+'
+Resources:
+  Api:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: wiki-bot-mcp
+      ProtocolType: HTTP
+  Pool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: wiki-bot-mcp
+      UserPoolTier: ESSENTIALS
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 14
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+      MfaConfiguration: OPTIONAL
+      EnabledMfas: [SOFTWARE_TOKEN_MFA]
+  Domain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      Domain: !Ref CognitoDomainPrefix
+      UserPoolId: !Ref Pool
+      ManagedLoginVersion: 2
+  ResourceServer:
+    Type: AWS::Cognito::UserPoolResourceServer
+    Properties:
+      UserPoolId: !Ref Pool
+      Identifier: !Sub '${Api.ApiEndpoint}/mcp'
+      Name: Wikipedia MCP
+      Scopes:
+        - ScopeName: read
+          ScopeDescription: Read public Wikipedia and owner notifications/watchlist
+  Client:
+    Type: AWS::Cognito::UserPoolClient
+    DependsOn: ResourceServer
+    Properties:
+      UserPoolId: !Ref Pool
+      ClientName: ChatGPT Wikipedia MCP
+      GenerateSecret: false
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes:
+        - !Sub '${Api.ApiEndpoint}/mcp/read'
+      CallbackURLs:
+        - !Ref ChatGPTCallback
+      SupportedIdentityProviders: [COGNITO]
+      ExplicitAuthFlows: [ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+      AccessTokenValidity: 1
+      RefreshTokenValidity: 30
+      TokenValidityUnits:
+        AccessToken: hours
+        RefreshToken: days
+  Branding:
+    Type: AWS::Cognito::ManagedLoginBranding
+    Properties:
+      ClientId: !Ref Client
+      UserPoolId: !Ref Pool
+      UseCognitoProvidedValues: true
+  Authorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref Api
+      Name: cognito-wiki-mcp
+      AuthorizerType: JWT
+      IdentitySource: ['$request.header.Authorization']
+      JwtConfiguration:
+        Audience:
+          - !Sub '${Api.ApiEndpoint}/mcp'
+        Issuer: !Sub 'https://cognito-idp.${AWS::Region}.${AWS::URLSuffix}/${Pool}'
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-handler'
+      RetentionInDays: 7
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: parameters-and-logs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${WikiCredentialsParameter}'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt Logs.Arn
+  Function:
+    Type: AWS::Lambda::Function
+    DependsOn: Logs
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-handler'
+      Runtime: nodejs26.x
+      Handler: index.handler
+      Role: !GetAtt Role.Arn
+      Code:
+        ZipFile: __MCP_BUNDLE__
+      MemorySize: 256
+      Timeout: 28
+      ReservedConcurrentExecutions: 2
+      Environment:
+        Variables:
+          WIKI_CREDENTIALS_PARAMETER: !Ref WikiCredentialsParameter
+          WIKI_OWNER_USERNAME: !Ref WikimediaOwnerUsername
+          WIKI_USER_AGENT: !Sub 'WikiBotMCP/1.0 (${WikimediaContactUrl})'
+          MCP_RESOURCE: !Sub '${Api.ApiEndpoint}/mcp'
+          MCP_ISSUER: !Sub 'https://cognito-idp.${AWS::Region}.${AWS::URLSuffix}/${Pool}'
+          MCP_SCOPE: !Sub '${Api.ApiEndpoint}/mcp/read'
+          MCP_CLIENT_ID: !Ref Client
+          MCP_OWNER: !Ref OwnerUsername
+  Integration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref Api
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt Function.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 29000
+  McpRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: 'ANY /mcp'
+      Target: !Sub 'integrations/${Integration}'
+      AuthorizationType: JWT
+      AuthorizerId: !Ref Authorizer
+      AuthorizationScopes:
+        - !Sub '${Api.ApiEndpoint}/mcp/read'
+  MetadataRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: 'GET /.well-known/oauth-protected-resource'
+      Target: !Sub 'integrations/${Integration}'
+      AuthorizationType: NONE
+  PathMetadataRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: 'GET /.well-known/oauth-protected-resource/mcp'
+      Target: !Sub 'integrations/${Integration}'
+      AuthorizationType: NONE
+  Stage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref Api
+      StageName: '$default'
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 2
+        ThrottlingBurstLimit: 5
+  Invoke:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Function
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/*/*'
+Outputs:
+  McpUrl:
+    Value: !Sub '${Api.ApiEndpoint}/mcp'
+  OAuthIssuer:
+    Value: !Sub 'https://cognito-idp.${AWS::Region}.${AWS::URLSuffix}/${Pool}'
+  OAuthClientId:
+    Value: !Ref Client
+  OAuthScope:
+    Value: !Sub '${Api.ApiEndpoint}/mcp/read'
+  UserPoolId:
+    Value: !Ref Pool

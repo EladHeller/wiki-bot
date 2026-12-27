@@ -1,0 +1,56 @@
+name: Deploy Wikipedia MCP
+permissions:
+  contents: read
+  id-token: write
+on:
+  workflow_dispatch:
+    inputs:
+      cognito_domain_prefix:
+        description: Globally unique Cognito managed login domain prefix
+        required: true
+        type: string
+      chatgpt_callback:
+        description: Exact ChatGPT OAuth redirect URI
+        required: true
+        default: https://chatgpt.com/connector_platform_oauth_redirect
+        type: string
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/master'
+    environment: production
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.15.1
+      - run: npm ci
+      - run: node --test mcp/test/*.node-check.mjs
+      - run: node mcp/build.mjs
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+          allowed-account-ids: ${{ secrets.AWS_ACCOUNT_ID }}
+      - name: Deploy isolated stack
+        env:
+          DOMAIN_PREFIX: ${{ inputs.cognito_domain_prefix }}
+          CHATGPT_CALLBACK: ${{ inputs.chatgpt_callback }}
+          COGNITO_OWNER: ${{ secrets.WIKI_MCP_COGNITO_USERNAME }}
+          WIKIMEDIA_OWNER: ${{ secrets.WIKI_MCP_WIKIMEDIA_USERNAME }}
+          CONTACT_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          if [[ -z "$COGNITO_OWNER" || -z "$WIKIMEDIA_OWNER" ]]; then
+            echo "Configure both required owner username secrets before deployment." >&2
+            exit 1
+          fi
+          aws cloudformation validate-template --template-body file:///tmp/wiki-bot-mcp.yaml
+          aws cloudformation deploy --stack-name wiki-bot-mcp \
+            --template-file /tmp/wiki-bot-mcp.yaml --capabilities CAPABILITY_IAM \
+            --no-fail-on-empty-changeset --parameter-overrides \
+            "CognitoDomainPrefix=$DOMAIN_PREFIX" "ChatGPTCallback=$CHATGPT_CALLBACK" \
+            "OwnerUsername=$COGNITO_OWNER" "WikimediaOwnerUsername=$WIKIMEDIA_OWNER" \
+            "WikimediaContactUrl=$CONTACT_URL"
+          aws cloudformation describe-stacks --stack-name wiki-bot-mcp --query 'Stacks[0].Outputs'
