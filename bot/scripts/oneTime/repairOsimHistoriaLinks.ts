@@ -6,6 +6,7 @@ import { findTemplates, getTemplateData, templateFromTemplateData } from '../../
 import {
   Episode, sitePath, normalizeTitle, matchEpisode, transcriptLength, replaceDirectUrl, isArchiveUrl, hasWaybackLink,
   REPAIR_REQUEST_HEADERS, WaybackKind, WaybackCapture, waybackIndexUrl, selectWaybackCapture,
+  WaybackRequester, WaybackRateLimitError, createWaybackRequester, shouldInspectArchive,
 } from './osimHistoriaRepairCore';
 
 const ROOT = 'https://osimhistoria.com';
@@ -24,6 +25,7 @@ type Decision = {
 type PagePlan = { title: string; revid: number; before: string; after: string };
 type Report = {
   complete: boolean;
+  archiveMode: 'index-only' | 'inspect-content';
   decisions: { url: string; pages: string[]; decision: Decision }[];
   pages: PagePlan[];
   manual: { page: string; url?: string; reason: string }[];
@@ -96,19 +98,47 @@ async function verifyEpisode(episode: Episode): Promise<boolean> {
     && normalizeTitle(pageTitle(document)) === normalizeTitle(episode.title);
 }
 
-async function findArchivedCapture(url: string, kind: WaybackKind): Promise<WaybackCapture | undefined> {
-  const response = await request(waybackIndexUrl(url, kind));
+async function findArchivedCapture(
+  url: string,
+  kind: WaybackKind,
+  requestWayback: WaybackRequester,
+): Promise<WaybackCapture | undefined> {
+  const response = await requestWayback(waybackIndexUrl(url, kind));
   if (!response.ok) throw new Error(`Wayback CDX HTTP ${response.status}`);
   return selectWaybackCapture(await response.json() as string[][], url, kind);
 }
 
-async function archiveEpisode(url: string): Promise<{ title?: string; decision: Decision }> {
-  const snapshot = await findArchivedCapture(url, 'html');
+async function archiveEpisode(
+  url: string,
+  requestWayback: WaybackRequester,
+  inspectArchiveContent: boolean,
+): Promise<{ title?: string; decision: Decision }> {
+  let snapshot: WaybackCapture | undefined;
+  try {
+    snapshot = await findArchivedCapture(url, 'html', requestWayback);
+  } catch (error) {
+    if (error instanceof WaybackRateLimitError) {
+      return { decision: { status: 'unresolved', reason: error.message } };
+    }
+    throw error;
+  }
   if (!snapshot) return { decision: { status: 'unresolved', reason: 'No successful HTML capture in CDX index' } };
   const archive = `https://web.archive.org/web/${snapshot.timestamp}/${snapshot.original}`;
+  if (!shouldInspectArchive(url, inspectArchiveContent)) {
+    return {
+      decision: { status: 'unresolved', archive, reason: 'CDX capture found; archived content not inspected' },
+    };
+  }
   const raw = `https://web.archive.org/web/${snapshot.timestamp}id_/${snapshot.original}`;
-  const page = await request(raw);
-  if (!page.ok) throw new Error(`Wayback replay HTTP ${page.status}`);
+  let page: Response;
+  try {
+    page = await requestWayback(raw);
+  } catch (error) {
+    return { decision: { status: 'unresolved', archive, reason: String(error) } };
+  }
+  if (!page.ok) {
+    return { decision: { status: 'unresolved', archive, reason: `Wayback replay HTTP ${page.status}` } };
+  }
   // Do not accept a redirect to a different capture or page.
   if (new URL(page.url).href !== new URL(raw).href) return { decision: { status: 'unresolved', archive, reason: 'Archive replay redirected' } };
   const document = await documentAt(page);
@@ -137,7 +167,7 @@ async function archiveEpisode(url: string): Promise<{ title?: string; decision: 
     const original = new URL(src, snapshot.original);
     if (!['http:', 'https:'].includes(original.protocol)) continue;
     try {
-      const audio = await findArchivedCapture(original.href, 'audio');
+      const audio = await findArchivedCapture(original.href, 'audio', requestWayback);
       if (audio) {
         return {
           title,
@@ -147,7 +177,9 @@ async function archiveEpisode(url: string): Promise<{ title?: string; decision: 
         };
       }
     } catch (error) {
-      // A failed media request is not proof that it is permanently unavailable.
+      if (error instanceof WaybackRateLimitError) {
+        return { title, decision: { status: 'unresolved', archive, reason: error.message } };
+      }
       console.warn('Could not verify archived audio:', String(error));
     }
   }
@@ -159,7 +191,13 @@ function externalTitles(content: string, url: string): string[] {
     .map((match) => match[1]);
 }
 
-async function decide(url: string, titles: string[], catalogs: Map<string, Promise<Episode[]>>): Promise<Decision> {
+async function decide(
+  url: string,
+  titles: string[],
+  catalogs: Map<string, Promise<Episode[]>>,
+  requestWayback: WaybackRequester,
+  inspectArchiveContent: boolean,
+): Promise<Decision> {
   const path = sitePath(url);
   if (!path || /^(podcast|show)\//.test(path)) return { status: 'unchanged', reason: 'Root or current URL format' };
   const original = new URL(url);
@@ -196,7 +234,7 @@ async function decide(url: string, titles: string[], catalogs: Map<string, Promi
   if (matches.length === 1 && await verifyEpisode(matches[0])) {
     return { status: 'live', target: matches[0].url, reason: 'Unique same-show catalog match, verified episode title' };
   }
-  const archived = await archiveEpisode(url);
+  const archived = await archiveEpisode(url, requestWayback, inspectArchiveContent);
   if (archived.title && rest.length) {
     matches = matchEpisode(path, [...titles, archived.title], episodes);
     if (matches.length === 1 && await verifyEpisode(matches[0])) {
@@ -227,11 +265,16 @@ async function inventory(api: IWikiApi): Promise<Map<string, Set<string>>> {
   return result;
 }
 
-async function scan(api: IWikiApi): Promise<Report> {
+async function scan(api: IWikiApi, inspectArchiveContent: boolean): Promise<Report> {
   const urls = await inventory(api);
   const report: Report = {
-    complete: false, decisions: [], pages: [], manual: [],
+    complete: false,
+    archiveMode: inspectArchiveContent ? 'inspect-content' : 'index-only',
+    decisions: [],
+    pages: [],
+    manual: [],
   };
+  const requestWayback = createWaybackRequester(request);
   const catalogs = new Map<string, Promise<Episode[]>>();
   const pages = new Map<string, { content: string; revid: number }>();
   const changes = new Map<string, Map<string, Decision>>();
@@ -251,7 +294,7 @@ async function scan(api: IWikiApi): Promise<Report> {
     }
     let decision: Decision;
     try {
-      decision = await decide(url, citedTitles, catalogs);
+      decision = await decide(url, citedTitles, catalogs, requestWayback, inspectArchiveContent);
     } catch (error) {
       decision = { status: 'error', reason: String(error) };
     }
@@ -340,11 +383,13 @@ async function scan(api: IWikiApi): Promise<Report> {
 }
 
 /** Run from bot/experiments/index.ts with the authenticated API.
- * Default is read-only. Inspect the finished JSON report before passing apply=true.
+ * Default is read-only and uses the CDX index without replaying archive pages.
+ * Pass inspectArchiveContent=true only for a separate content inspection run.
+ * Inspect the finished JSON report before passing apply=true.
  */
-export default async function repairOsimHistoriaLinks(api: IWikiApi, apply = false) {
+export default async function repairOsimHistoriaLinks(api: IWikiApi, apply = false, inspectArchiveContent = false) {
   if (!apply) {
-    await scan(api);
+    await scan(api, inspectArchiveContent);
     return;
   }
   const report = JSON.parse(await fs.readFile(REPORT, 'utf8')) as Report;

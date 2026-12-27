@@ -1,8 +1,11 @@
-import { describe, expect, it } from '@jest/globals';
+import {
+  describe, expect, it, jest,
+} from '@jest/globals';
 import { JSDOM } from 'jsdom';
 import {
   episodeNumber, matchEpisode, replaceDirectUrl, sitePath, normalizeTitle, transcriptLength,
   isArchiveUrl, hasWaybackLink, REPAIR_REQUEST_HEADERS, waybackIndexUrl, selectWaybackCapture,
+  createWaybackRequester, WaybackRateLimitError, shouldInspectArchive,
 } from '../scripts/oneTime/osimHistoriaRepairCore';
 
 describe('repair Osim Historia links', () => {
@@ -34,6 +37,49 @@ describe('repair Osim Historia links', () => {
     'https://osimhistoria.com/%ZZ',
   ])('rejects invalid or unofficial address: %s', (url) => {
     expect(sitePath(url)).toBeUndefined();
+  });
+
+  describe('wayback rate limits and content inspection', () => {
+    const cdx = 'https://web.archive.org/cdx/search/cdx';
+    const replay = 'https://web.archive.org/web/20240229000000id_/https://osimhistoria.com/old';
+
+    it.each([new Headers(), new Headers({ 'Retry-After': '120' })])('stops archive traffic on 429: %p', async (headers) => {
+      const transport = jest.fn<(url: string) => Promise<Response>>()
+        .mockResolvedValueOnce(new Response(null, { status: 200 }))
+        .mockResolvedValueOnce(new Response(null, { status: 429, headers }));
+      const requestWayback = createWaybackRequester(transport);
+
+      await expect(requestWayback(cdx)).resolves.toHaveProperty('status', 200);
+      await expect(requestWayback(replay)).rejects.toThrow(WaybackRateLimitError);
+      await expect(requestWayback(cdx)).rejects.toThrow('archive requests deferred for the rest of this run');
+      expect(transport).toHaveBeenCalledTimes(2);
+    });
+
+    it('includes the service Retry-After in the deferral reason', async () => {
+      const transport = jest.fn<(url: string) => Promise<Response>>()
+        .mockResolvedValue(new Response(null, { status: 429, headers: { 'Retry-After': '60' } }));
+
+      await expect(createWaybackRequester(transport)(cdx)).rejects.toThrow('Retry-After: 60');
+    });
+
+    it('does not suppress unrelated HTTP statuses', async () => {
+      const transport = jest.fn<(url: string) => Promise<Response>>()
+        .mockResolvedValue(new Response(null, { status: 404 }));
+      const requestWayback = createWaybackRequester(transport);
+
+      await expect(requestWayback(cdx)).resolves.toHaveProperty('status', 404);
+      await expect(requestWayback(cdx)).resolves.toHaveProperty('status', 404);
+      expect(transport).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      [old, false, false],
+      [old, true, true],
+      ['https://www.osimhistoria.com/team', true, false],
+      ['https://example.org/episode', true, false],
+    ] as const)('only inspects episode paths on explicit opt-in: %s, %s', (url, enabled, expected) => {
+      expect(shouldInspectArchive(url, enabled)).toBe(expected);
+    });
   });
 
   describe('wayback CDX index', () => {
