@@ -66,10 +66,14 @@ describe('israeli market value migration', () => {
   it('supports both positional and legacy calls and keeps the original market-value formatting', () => {
     const wrapper = migrateWrapper(oldWrapper.replace('</includeonly>', ' ₪</includeonly>'));
 
-    expect(wrapper).toContain(`|תאריך={{${dataTitle}|ID={{{1|{{{ID|}}}}}}/date}}`);
-    expect(wrapper).toContain(`|#default={{${dataTitle}|ID={{{1|{{{ID|}}}}}}}} ₪`);
+    expect(wrapper).toContain(`|תאריך={{${dataTitle}|ID={{{ID|{{{1|}}}}}}/date}}`);
+    expect(wrapper).toContain(`|#default={{${dataTitle}|ID={{{ID|{{{1|}}}}}}}} ₪`);
     expect(wrapper).toContain('Documentation');
     expect(migrateWrapper(wrapper)).toBe(wrapper);
+  });
+
+  it.each(['{{{ID|}}}', '{{{ID|{{{1}}}}}}', '{{{ID|{{{1|}}}}}}'])('migrates wrapper with ID=%s', (id) => {
+    expect(migrateWrapper(oldWrapper.replace('{{{ID}}}', id))).toBe(migrateWrapper(oldWrapper));
   });
 
   it('rejects unexpected wrappers', () => {
