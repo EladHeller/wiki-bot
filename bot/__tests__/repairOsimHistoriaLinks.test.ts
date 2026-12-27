@@ -2,7 +2,7 @@ import { describe, expect, it } from '@jest/globals';
 import { JSDOM } from 'jsdom';
 import {
   episodeNumber, matchEpisode, replaceDirectUrl, sitePath, normalizeTitle, transcriptLength,
-  isArchiveUrl, hasWaybackLink, REPAIR_REQUEST_HEADERS,
+  isArchiveUrl, hasWaybackLink, REPAIR_REQUEST_HEADERS, waybackIndexUrl, selectWaybackCapture,
 } from '../scripts/oneTime/osimHistoriaRepairCore';
 
 describe('repair Osim Historia links', () => {
@@ -34,6 +34,72 @@ describe('repair Osim Historia links', () => {
     'https://osimhistoria.com/%ZZ',
   ])('rejects invalid or unofficial address: %s', (url) => {
     expect(sitePath(url)).toBeUndefined();
+  });
+
+  describe('wayback CDX index', () => {
+    const header = ['timestamp', 'original', 'statuscode', 'mimetype'];
+    const audio = 'https://example.org/episode.mp3';
+
+    it.each([
+      ['html', 'mimetype:text/html'],
+      ['audio', 'mimetype:audio/.*'],
+    ] as const)('queries exact %s captures with HTTP 200', (kind, filter) => {
+      const lookup = new URL(waybackIndexUrl(old, kind));
+
+      expect(lookup.hostname).toBe('web.archive.org');
+      expect(lookup.pathname).toBe('/cdx/search/cdx');
+      expect(lookup.searchParams.get('url')).toBe(old);
+      expect(lookup.searchParams.get('matchType')).toBe('exact');
+      expect(lookup.searchParams.getAll('filter')).toStrictEqual(['statuscode:200', filter]);
+    });
+
+    it('selects the newest successful capture including a canonical site alias', () => {
+      const alias = old.replace('www.', '');
+      const captures = [
+        header,
+        ['20231201000000', old, '200', 'text/html'],
+        ['20240229000000', alias, '200', 'text/html'],
+        ['20240301000000', old, '404', 'text/html'],
+        ['20240302000000', old, '200', 'audio/mpeg'],
+        ['20240303000000', old, '200', 'application/pdf'],
+        ['20240304000000', old.replace('230', '231'), '200', 'text/html'],
+        ['20240305000000', `${old}?other=1`, '200', 'text/html'],
+        ['invalid', old, '200', 'text/html'],
+      ];
+
+      expect(selectWaybackCapture(captures, old, 'html')).toStrictEqual({
+        timestamp: '20240229000000', original: alias,
+      });
+    });
+
+    it('checks audio MIME and the exact source URL without requesting the media', () => {
+      const captures = [
+        header,
+        ['20240101000000', audio, '200', 'audio/mpeg'],
+        ['20240201000000', audio, '200', 'text/html'],
+        ['20240301000000', `${audio}?other=1`, '200', 'audio/mpeg'],
+      ];
+
+      expect(selectWaybackCapture(captures, audio, 'audio')).toStrictEqual({
+        timestamp: '20240101000000', original: audio,
+      });
+    });
+
+    it('does not accept generic URL aliases for an unknown site', () => {
+      expect(selectWaybackCapture([header, ['20240101000000', old, '200', 'text/html']], audio, 'html'))
+        .toBeUndefined();
+    });
+
+    it.each([{ rows: [] }, { rows: [header] }])('returns no capture for an empty index: %p', ({ rows }) => {
+      expect(selectWaybackCapture(rows, old, 'html')).toBeUndefined();
+    });
+
+    it('rejects malformed API responses rather than reporting a missing capture', () => {
+      expect(() => selectWaybackCapture(null as unknown as string[][], old, 'html'))
+        .toThrow('Unexpected CDX response');
+      expect(() => selectWaybackCapture([['wrong']], old, 'html'))
+        .toThrow('Unexpected CDX response fields');
+    });
   });
 
   describe('archive URL validation', () => {
