@@ -1,0 +1,373 @@
+/* eslint-disable no-continue */
+import fs from 'node:fs/promises';
+import { JSDOM } from 'jsdom';
+import { IWikiApi } from '../../wiki/WikiApi';
+import { findTemplates, getTemplateData, templateFromTemplateData } from '../../wiki/newTemplateParser';
+import {
+  Episode, sitePath, normalizeTitle, matchEpisode, transcriptLength, replaceDirectUrl, isArchiveUrl, hasWaybackLink,
+} from './osimHistoriaRepairCore';
+
+const ROOT = 'https://osimhistoria.com';
+const REPORT = 'osim-historia-repair.json';
+const SUMMARY = 'תיקון קישורים שבורים לרשת עושים היסטוריה';
+const OLD_TEMPLATE = 'עושים היסטוריה';
+
+type Entry = { title: string; url: string };
+type Decision = {
+  status: 'live' | 'unchanged' | 'archive' | 'unresolved' | 'error';
+  reason: string;
+  target?: string;
+  archive?: string;
+  candidates?: string[];
+};
+type PagePlan = { title: string; revid: number; before: string; after: string };
+type Report = {
+  complete: boolean;
+  decisions: { url: string; pages: string[]; decision: Decision }[];
+  pages: PagePlan[];
+  manual: { page: string; url?: string; reason: string }[];
+};
+
+const wait = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+
+async function request(url: string, method = 'GET'): Promise<Response> {
+  await wait(isArchiveUrl(url) ? 750 : 200);
+  return fetch(url, {
+    method,
+    signal: AbortSignal.timeout(20000),
+    headers: { 'User-Agent': 'Sapper-bot (Hebrew Wikipedia link repair; https://he.wikipedia.org/wiki/משתמש:Sapper-bot)' },
+  });
+}
+
+async function documentAt(response: Response) {
+  return new JSDOM(await response.text(), { url: response.url }).window.document;
+}
+
+function pageTitle(document: Document) {
+  return document.querySelector('main h1, article h1, h1')?.textContent?.trim() ?? '';
+}
+
+function isMissing(document: Document) {
+  return /(?:^|\s)404(?:\s|$)|העמוד לא נמצא|הדף לא נמצא|page not found/i
+    .test(`${pageTitle(document)} ${document.title}`);
+}
+
+async function getCatalog(show: string): Promise<Episode[]> {
+  const catalog = new Map<string, Episode>();
+  // The current site has server-rendered pagination in addition to its Load more button.
+  for (let page = 1; page <= 100; page += 1) {
+    const url = `${ROOT}/show/${encodeURIComponent(show)}/${page === 1 ? '' : `page/${page}/`}`;
+    const response = await request(url);
+    if (response.status === 404 || response.status === 410) break;
+    if (!response.ok) throw new Error(`Catalog HTTP ${response.status}: ${url}`);
+    const final = sitePath(response.url);
+    if (final !== `show/${show}` && final !== `show/${show}/page/${page}`) break;
+    const document = await documentAt(response);
+    if (isMissing(document)) break;
+    let added = 0;
+    document.querySelectorAll<HTMLAnchorElement>('a[href]').forEach((anchor) => {
+      if (!sitePath(anchor.href)?.startsWith('podcast/')) return;
+      let parent = anchor.parentElement;
+      while (parent && parent !== document.body) {
+        const headings = parent.querySelectorAll('h3');
+        if (headings.length > 1) break;
+        if (headings.length === 1) {
+          const title = headings[0].textContent?.trim();
+          if (title && !catalog.has(anchor.href)) {
+            catalog.set(anchor.href, { url: anchor.href, title });
+            added += 1;
+          }
+          break;
+        }
+        parent = parent.parentElement;
+      }
+    });
+    if (!added) break;
+    if (page === 100) throw new Error(`Catalog page limit reached: ${show}`);
+  }
+  return [...catalog.values()];
+}
+
+async function verifyEpisode(episode: Episode): Promise<boolean> {
+  const response = await request(episode.url);
+  if (!response.ok || sitePath(response.url) !== sitePath(episode.url)) return false;
+  const document = await documentAt(response);
+  return !isMissing(document) && !!pageTitle(document)
+    && normalizeTitle(pageTitle(document)) === normalizeTitle(episode.title);
+}
+
+async function archiveEpisode(url: string): Promise<{ title?: string; decision: Decision }> {
+  const lookup = new URL('https://archive.org/wayback/available');
+  lookup.searchParams.set('url', url);
+  lookup.searchParams.set('timestamp', '20240229');
+  const response = await request(lookup.href);
+  if (!response.ok) throw new Error(`Wayback lookup HTTP ${response.status}`);
+  const json = await response.json() as {
+    archived_snapshots?: { closest?: { available?: boolean; status?: string; url?: string; timestamp?: string } };
+  };
+  const snapshot = json.archived_snapshots?.closest;
+  if (!snapshot?.available || snapshot.status !== '200' || !snapshot.url || !snapshot.timestamp) {
+    return { decision: { status: 'unresolved', reason: 'No successful archived snapshot' } };
+  }
+  const match = snapshot.url.match(/^https?:\/\/web\.archive\.org\/web\/(\d{14})\/(https?:\/\/.+)$/);
+  if (!match || match[1] !== snapshot.timestamp || sitePath(match[2]) !== sitePath(url)
+    || new URL(match[2]).search !== new URL(url).search) {
+    return { decision: { status: 'unresolved', reason: 'Archive snapshot is not the exact original page' } };
+  }
+  const archive = `https://web.archive.org/web/${match[1]}/${match[2]}`;
+  const raw = `https://web.archive.org/web/${match[1]}id_/${match[2]}`;
+  const page = await request(raw);
+  if (!page.ok) throw new Error(`Wayback replay HTTP ${page.status}`);
+  // Do not accept a redirect to a different capture or page.
+  if (new URL(page.url).href !== new URL(raw).href) return { decision: { status: 'unresolved', archive, reason: 'Archive replay redirected' } };
+  const document = await documentAt(page);
+  const title = pageTitle(document);
+  if (!title || isMissing(document) || /wayback machine|not available/i.test(title)) {
+    return { decision: { status: 'unresolved', archive, reason: 'Archived page is missing or has no episode title' } };
+  }
+  // Only transcripts with substantial paragraph text are auto-approved. Short summaries
+  // and audio player shells are listed for review, not treated as repaired references.
+  const words = transcriptLength(document);
+  const main = sitePath(url)?.startsWith('osimhistoria/');
+  const explicitlyTranscript = /תמלול|תמליל|טקסט מלא|תעתיק|transcript/i.test(document.body.textContent ?? '');
+  if (words >= 500 && (main || explicitlyTranscript)) {
+    return {
+      title,
+      decision: {
+        status: 'archive', target: archive, archive, reason: `Substantial archived text (${words} words)`,
+      },
+    };
+  }
+  // HEAD only: a playable audio capture is useful even when no transcript survives.
+  const media = [...document.querySelectorAll<HTMLAudioElement | HTMLSourceElement>('audio[src], audio source[src]')];
+  for (const item of media.slice(0, 3)) {
+    const src = item.getAttribute('src');
+    if (!src) continue;
+    const original = new URL(src, match[2]);
+    if (!['http:', 'https:'].includes(original.protocol)) continue;
+    const archivedMedia = `https://web.archive.org/web/${match[1]}id_/${original.href}`;
+    try {
+      const audio = await request(archivedMedia, 'HEAD');
+      if (audio.ok && new URL(audio.url).hostname === 'web.archive.org'
+        && /^audio\//i.test(audio.headers.get('content-type') ?? '')) {
+        return {
+          title,
+          decision: {
+            status: 'archive', target: archive, archive, reason: 'Archived audio URL returned an audio MIME type',
+          },
+        };
+      }
+    } catch (error) {
+      // A failed media request is not proof that it is permanently unavailable.
+      console.warn('Could not verify archived audio:', String(error));
+    }
+  }
+  return { title, decision: { status: 'unresolved', archive, reason: `Only ${words} substantial words; no verified audio` } };
+}
+
+function externalTitles(content: string, url: string): string[] {
+  return [...content.matchAll(new RegExp(String.raw`\[${RegExp.escape(url)}\s+([^\]\n]+)\]`, 'g'))]
+    .map((match) => match[1]);
+}
+
+async function decide(url: string, titles: string[], catalogs: Map<string, Promise<Episode[]>>): Promise<Decision> {
+  const path = sitePath(url);
+  if (!path || /^(podcast|show)\//.test(path)) return { status: 'unchanged', reason: 'Root or current URL format' };
+  const original = new URL(url);
+  if (original.search || original.hash) return { status: 'unresolved', reason: 'Query or fragment requires manual review' };
+  const live = await request(url);
+  if (live.ok) {
+    const document = await documentAt(live);
+    if (!isMissing(document) && sitePath(live.url) === path) {
+      return { status: 'unchanged', reason: 'Original page still responds' };
+    }
+    const redirectedPath = sitePath(live.url);
+    if (!isMissing(document) && redirectedPath?.startsWith('podcast/') && pageTitle(document)) {
+      return { status: 'live', target: live.url, reason: 'Original URL redirects to a current episode' };
+    }
+    if (!isMissing(document)) return { status: 'unresolved', reason: 'Original redirected to a different page' };
+  } else if (![404, 410].includes(live.status)) {
+    return { status: 'error', reason: `Original HTTP ${live.status}; not proven broken` };
+  }
+  const [show, ...rest] = path.split('/');
+  if (!/^[a-z0-9-]+$/i.test(show)) return { status: 'unresolved', reason: 'Unrecognized legacy path' };
+  const catalog = catalogs.get(show) ?? getCatalog(show);
+  catalogs.set(show, catalog);
+  let episodes: Episode[] = [];
+  let catalogError: string | undefined;
+  try {
+    episodes = await catalog;
+  } catch (error) {
+    catalogError = String(error);
+  }
+  if (!rest.length && episodes.length) {
+    return { status: 'live', target: `${ROOT}/show/${show}/`, reason: 'Same show slug with a verified episode catalog' };
+  }
+  let matches = rest.length ? matchEpisode(path, titles, episodes) : [];
+  if (matches.length === 1 && await verifyEpisode(matches[0])) {
+    return { status: 'live', target: matches[0].url, reason: 'Unique same-show catalog match, verified episode title' };
+  }
+  const archived = await archiveEpisode(url);
+  if (archived.title && rest.length) {
+    matches = matchEpisode(path, [...titles, archived.title], episodes);
+    if (matches.length === 1 && await verifyEpisode(matches[0])) {
+      return { status: 'live', target: matches[0].url, reason: 'Unique same-show catalog match using archived title' };
+    }
+  }
+  return {
+    ...archived.decision,
+    reason: catalogError ? `${archived.decision.reason}; catalog error: ${catalogError}` : archived.decision.reason,
+    candidates: matches.map((match) => match.url),
+  };
+}
+
+async function inventory(api: IWikiApi): Promise<Map<string, Set<string>>> {
+  const result = new Map<string, Set<string>>();
+  for (const protocol of ['http', 'https']) {
+    for (const domain of ['osimhistoria.com', 'www.osimhistoria.com']) {
+      const path = '?action=query&format=json&list=exturlusage&eunamespace=0&eulimit=500'
+        + `&euprotocol=${protocol}&euquery=${encodeURIComponent(domain)}`;
+      for await (const entries of api.continueQuery(path, (data) => data.query?.exturlusage ?? [])) {
+        (entries as Entry[]).forEach(({ title, url }) => {
+          if (!result.has(url)) result.set(url, new Set());
+          result.get(url)?.add(title);
+        });
+      }
+    }
+  }
+  return result;
+}
+
+async function scan(api: IWikiApi): Promise<Report> {
+  const urls = await inventory(api);
+  const report: Report = {
+    complete: false, decisions: [], pages: [], manual: [],
+  };
+  const catalogs = new Map<string, Promise<Episode[]>>();
+  const pages = new Map<string, { content: string; revid: number }>();
+  const changes = new Map<string, Map<string, Decision>>();
+  for (const [url, titles] of urls) {
+    const citedTitles: string[] = [];
+    for (const title of titles) {
+      const page = pages.get(title) ?? await api.articleContent(title);
+      pages.set(title, page);
+      const { content } = page;
+      citedTitles.push(...externalTitles(content, url));
+      for (const template of findTemplates(content, OLD_TEMPLATE, title)) {
+        const args = getTemplateData(template, OLD_TEMPLATE, title).arrayData ?? [];
+        if (args[0] && args[1] && sitePath(url) === `osimhistoria/${args[1].trim().replace(/^osimhistoria\//, '').replace(/\/$/, '')}`) {
+          citedTitles.push(args[0]);
+        }
+      }
+    }
+    let decision: Decision;
+    try {
+      decision = await decide(url, citedTitles, catalogs);
+    } catch (error) {
+      decision = { status: 'error', reason: String(error) };
+    }
+    report.decisions.push({ url, pages: [...titles], decision });
+    console.log(decision.status, url, decision.target ?? decision.reason);
+    for (const title of titles) {
+      if (!changes.has(title)) changes.set(title, new Map());
+      changes.get(title)?.set(url, decision);
+    }
+    // Checkpoint so a slow Wayback run doesn't lose all the findings.
+    await fs.writeFile(REPORT, JSON.stringify(report, null, 2));
+  }
+  for (const [title, links] of changes) {
+    const page = pages.get(title);
+    if (!page) throw new Error(`Missing scanned page: ${title}`);
+    const { content, revid } = page;
+    let after = content;
+    for (const [url, decision] of links) {
+      if (!decision.target) continue;
+      // An existing archive reference should retain its original URL.
+      if (hasWaybackLink(content) && content.includes(url)) {
+        report.manual.push({ page: title, url, reason: 'Page contains an existing archive link; review before replacement' });
+        continue;
+      }
+      let updated = after;
+      const targetPath = sitePath(decision.target);
+      if (decision.status === 'live' && sitePath(url)?.startsWith('osimhistoria/')
+        && targetPath?.startsWith('podcast/')) {
+        const slug = targetPath.slice('podcast/'.length);
+        const escaped = RegExp.escape(url);
+        const simple = new RegExp(
+          String.raw`(^[ \t]*\* |<ref>|{{הערה\|)\[${escaped}\s+([^\]\n|={}<>]+)\](?=[ \t]*(?:$|</ref>|}}))`,
+          'gm',
+        );
+        // Do not transform markup if literal/protected wiki regions are present.
+        if (!/<!--|<(nowiki|pre|source|syntaxhighlight)\b/i.test(updated)) {
+          updated = updated.replace(simple, (_match, prefix: string, label: string) => (
+            `${prefix}{{עושים היסטוריה1|רן לוי|${label.trim()}|${slug}}}`
+          ));
+        }
+      }
+      updated = replaceDirectUrl(updated, url, decision.target);
+      if (updated === after) report.manual.push({ page: title, url, reason: 'URL not literal in source (possibly a template)' });
+      after = updated;
+    }
+    // Convert only the old template's known positional parameters, preserving title/details.
+    for (const template of findTemplates(content, OLD_TEMPLATE, title)) {
+      const data = getTemplateData(template, OLD_TEMPLATE, title);
+      const args = data.arrayData ?? [];
+      const named = data.keyValueData ?? {};
+      if (!args[0] || !args[1] || args.length > 3 || Object.keys(named).length) {
+        report.manual.push({ page: title, reason: `Complex or text-only template: ${template}` });
+        continue;
+      }
+      const id = args[1].trim().replace(/^osimhistoria\//, '').replace(/\/$/, '');
+      const candidate = [...links].filter(([url, decision]) => sitePath(url) === `osimhistoria/${id}`
+        && decision.status === 'live' && decision.target && sitePath(decision.target)?.startsWith('podcast/'));
+      const targets = [...new Set(candidate.map(([, decision]) => decision.target))];
+      const [target] = targets;
+      const targetPath = target && sitePath(target);
+      if (targets.length !== 1 || !targetPath) {
+        report.manual.push({ page: title, reason: `No unique live template replacement: ${template}` });
+        continue;
+      }
+      const slug = targetPath.slice('podcast/'.length);
+      const replacement = templateFromTemplateData(
+        { arrayData: ['רן לוי', args[0], slug, ...args.slice(2)] },
+        'עושים היסטוריה1',
+      );
+      const protectedPart = /<!--[\s\S]*?-->|<(nowiki|pre|source|syntaxhighlight)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+      const isProtected = [...after.matchAll(protectedPart)].some((match) => match[0].includes(template));
+      if (after.includes(template) && !isProtected) {
+        after = after.replace(template, () => replacement);
+      }
+    }
+    if (content !== after) {
+      report.pages.push({
+        title, revid, before: content, after,
+      });
+    }
+  }
+  report.complete = true;
+  await fs.writeFile(REPORT, JSON.stringify(report, null, 2));
+  console.log(`Report: ${REPORT}; ${report.decisions.length} unique URLs; ${report.pages.length} proposed page edits`);
+  return report;
+}
+
+/** Run from bot/experiments/index.ts with the authenticated API.
+ * Default is read-only. Inspect the finished JSON report before passing apply=true.
+ */
+export default async function repairOsimHistoriaLinks(api: IWikiApi, apply = false) {
+  if (!apply) {
+    await scan(api);
+    return;
+  }
+  const report = JSON.parse(await fs.readFile(REPORT, 'utf8')) as Report;
+  if (!report.complete) throw new Error('Scan did not finish; refusing to apply incomplete report');
+  for (const page of report.pages) {
+    const current = await api.articleContent(page.title);
+    if (current.revid !== page.revid || current.content !== page.before) {
+      console.warn('Skipping changed page:', page.title);
+      continue;
+    }
+    if (page.before === page.after) continue;
+    await api.edit(page.title, SUMMARY, page.after, page.revid);
+    console.log('Updated', page.title);
+  }
+}
