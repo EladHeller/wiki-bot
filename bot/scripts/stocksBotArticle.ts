@@ -45,8 +45,8 @@ async function main() {
       const marketCap = templateData['שווי'];
       const marketCapDate = templateData['תאריך שווי שוק'];
       if (!marketCap || !marketCapDate || !marketCap?.includes('שווי שוק חברה בורסאית')) {
-        templateData['שווי'] = `{{שווי שוק חברה בורסאית|ID=${id}}}`;
-        templateData['תאריך שווי שוק'] = '{{שווי שוק חברה בורסאית|ID=timestamp}}';
+        templateData['שווי'] = `{{שווי שוק חברה בורסאית|${id}}}`;
+        templateData['תאריך שווי שוק'] = `{{שווי שוק חברה בורסאית|${id}|תאריך}}`;
         const newContent = content.replace(templateText, templateFromKeyValueData(templateData, 'חברה מסחרית') + (templateText ? '' : '\n'));
         console.log(await api.edit(page.title, 'הוספת תבנית שווי שוק חברה בורסאית', newContent, revid));
         console.log(page.title, 'updated');

@@ -1,4 +1,4 @@
-import { getLocalDate, prettyNumericValue } from '../utilities';
+import { prettyNumericValue } from '../utilities';
 import { MayaMarketValue, getMarketValueById } from '../API/mayaAPI';
 import botLoggerDecorator from '../decorators/botLoggerDecorator';
 import { findTemplate, getTemplateKeyValueData, templateFromKeyValueData } from '../wiki/newTemplateParser';
@@ -7,6 +7,7 @@ import WikiApi, { IWikiApi } from '../wiki/WikiApi';
 import parseTableText, { buildTable } from '../wiki/wikiTableParser';
 import { getParagraphContent } from '../wiki/paragraphParser';
 import { companiesWithMayaId } from '../wiki/WikidataSparql';
+import buildMarketValueData from './templateData';
 
 const baseMarketValueTemplate = 'תבנית:שווי שוק חברה בורסאית';
 const baseCompanyNameTemplate = 'תבנית:חברות מאיה';
@@ -40,13 +41,11 @@ export async function updateTemplate(
     },
   );
 
-  const newTemplateData = {
-    ...Object.fromEntries(companies),
-    ...(showTimestamp ? { timestamp: getLocalDate(relevantCompanies[0].correctionDate) } : {}),
-    '#default': '',
-  };
+  const newTemplateData = showTimestamp
+    ? buildMarketValueData(oldData, relevantCompanies, Object.fromEntries(companies), templateName)
+    : { ...Object.fromEntries(companies), '#default': '' };
 
-  validateDataChanges(oldData, newTemplateData, templateName);
+  if (!showTimestamp) validateDataChanges(oldData, newTemplateData, templateName);
 
   const newTemplate = templateFromKeyValueData(newTemplateData, '#switch: {{{ID}}}');
   const newContent = content.replace(oldTemplate, newTemplate);
