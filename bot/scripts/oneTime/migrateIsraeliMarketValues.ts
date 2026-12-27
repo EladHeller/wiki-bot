@@ -1,4 +1,6 @@
-import { dataTitle, isCompanyId, templateName, templateTitle } from '../../marketValue/templateData';
+import {
+  dataTitle, isCompanyId, templateName, templateTitle,
+} from '../../marketValue/templateData';
 import { contentFromPage } from '../../utilities';
 import {
   findTemplate, getTemplateKeyValueData, templateFromKeyValueData,
@@ -61,8 +63,12 @@ export default async function migrateIsraeliMarketValues(api: IWikiApi) {
   const available = new Set(Object.keys(getTemplateKeyValueData(findTemplate(newData, switchName, dataTitle)))
     .filter(isCompanyId));
   const changes = [
-    { title: dataTitle, revid: data.revid, before: data.content, after: newData },
-    { title: templateTitle, revid: wrapper.revid, before: wrapper.content, after: newWrapper },
+    {
+      title: dataTitle, revid: data.revid, before: data.content, after: newData,
+    },
+    {
+      title: templateTitle, revid: wrapper.revid, before: wrapper.content, after: newWrapper,
+    },
   ];
   const skipped = [];
   const missingData = [];
@@ -77,9 +83,11 @@ export default async function migrateIsraeliMarketValues(api: IWikiApi) {
         const result = migrateArticle(content, page.title, available);
         if (result.skipped.length) skipped.push({ title: page.title, reasons: result.skipped });
         if (result.missing.length) missingData.push({ title: page.title, ids: result.missing });
-        if (result.after !== content) changes.push({
-          title: page.title, revid, before: content, after: result.after,
-        });
+        if (result.after !== content) {
+          changes.push({
+            title: page.title, revid, before: content, after: result.after,
+          });
+        }
       }
     }
   }
@@ -91,7 +99,9 @@ export default async function migrateIsraeliMarketValues(api: IWikiApi) {
     }
     console.log(JSON.stringify({ title: change.title, revid: change.revid }));
   }
-  const summary = { pages, edits: edits.length, skipped, missingData };
+  const summary = {
+    pages, edits: edits.length, skipped, missingData,
+  };
   console.log(JSON.stringify(summary));
   return summary;
 }

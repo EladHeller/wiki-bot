@@ -11,7 +11,7 @@ function build(old: Record<string, string>, companies: MayaMarketValue[]) {
   return buildMarketValueData(old, companies, values, 'market data');
 }
 
-describe('Israeli market value data', () => {
+describe('israeli market value data', () => {
   it('uses the actual validity date for each company, not the first company date', () => {
     expect(build({ timestamp: oldDate }, [a, b])).toStrictEqual({
       ...values,
@@ -49,7 +49,9 @@ describe('Israeli market value data', () => {
   it('rejects empty and invalid inputs and counts companies rather than date keys for deletion validation', () => {
     expect(() => build({}, [])).toThrow('No valid Maya market caps');
     expect(() => build({}, [{ ...a, correctionDate: 'invalid' }])).toThrow('Invalid Maya market cap date');
-    expect(() => build({ 604: 'old', 651: 'old', '604/date': oldDate, timestamp: oldDate }, [a]))
+    expect(() => build({
+      604: 'old', 651: 'old', '604/date': oldDate, timestamp: oldDate,
+    }, [a]))
       .toThrow('Deleted 50.0%');
   });
 });

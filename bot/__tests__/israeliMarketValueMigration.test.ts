@@ -1,4 +1,6 @@
-import { describe, expect, it, jest } from '@jest/globals';
+import {
+  describe, expect, it, jest,
+} from '@jest/globals';
 import migrateIsraeliMarketValues, {
   migrateArticle, migrateMarketValueData, migrateWrapper,
 } from '../scripts/oneTime/migrateIsraeliMarketValues';
@@ -37,28 +39,40 @@ function apiMock() {
   };
 }
 
-describe('Israeli market value migration', () => {
+describe('israeli market value migration', () => {
   it('seeds only missing dates from the old shared date and preserves other keys', () => {
     const input = oldData.replace('|651=', '|604/date=24 בדצמבר 2026|651=');
     const result = migrateMarketValueData(`before ${input} after`);
+
     expect(result).toMatch(/^before .* after$/s);
     expect(getTemplateKeyValueData(findTemplate(result, '#switch: {{{ID}}}', dataTitle))).toStrictEqual({
-      604: '100', 651: '200', '604/date': '24 בדצמבר 2026', '651/date': '23 בדצמבר 2026',
-      timestamp: '23 בדצמבר 2026', '#default': '',
+      604: '100',
+      651: '200',
+      '604/date': '24 בדצמבר 2026',
+      '651/date': '23 בדצמבר 2026',
+      timestamp: '23 בדצמבר 2026',
+      '#default': '',
     });
     expect(migrateMarketValueData(result)).toBe(result);
     expect(migrateMarketValueData('{{#switch: {{{ID}}}|604=100}}')).toBe('{{#switch: {{{ID}}}|604=100}}');
     expect(migrateMarketValueData('{{#switch: {{{ID}}}|604=100|timestamp=23 בדצמבר 2026}}'))
       .not.toContain('#default');
+  });
+
+  it('rejects missing data markup', () => {
     expect(() => migrateMarketValueData('invalid')).toThrow('Missing market-value switch');
   });
 
   it('supports both positional and legacy calls and keeps the original market-value formatting', () => {
     const wrapper = migrateWrapper(oldWrapper.replace('</includeonly>', ' ₪</includeonly>'));
+
     expect(wrapper).toContain(`|תאריך={{${dataTitle}|ID={{{1|{{{ID|}}}}}}/date}}`);
     expect(wrapper).toContain(`|#default={{${dataTitle}|ID={{{1|{{{ID|}}}}}}}} ₪`);
     expect(wrapper).toContain('Documentation');
     expect(migrateWrapper(wrapper)).toBe(wrapper);
+  });
+
+  it('rejects unexpected wrappers', () => {
     expect(() => migrateWrapper('unexpected')).toThrow('Unexpected market-cap includeonly blocks');
     expect(() => migrateWrapper('<includeonly>unexpected</includeonly>')).toThrow('Unexpected market-cap data invocation');
     expect(() => migrateWrapper(oldWrapper.replace('ID={{{ID}}}', 'ID={{{ID}}}|other=1')))
@@ -67,8 +81,11 @@ describe('Israeli market value migration', () => {
 
   it('pairs the shared date to the correct Maya ID and skips ambiguous date calls', () => {
     const result = migrateArticle(article, 'Article', new Set(['604']));
+
     expect(result).toStrictEqual({ after: migrated, skipped: [], missing: [] });
+
     const ambiguous = `${legacy('604')} ${legacy('651')} ${legacy('timestamp')}`;
+
     expect(migrateArticle(ambiguous, 'Article', new Set(['604', '651'])).skipped).toStrictEqual(['ambiguous ticker']);
     expect(migrateArticle('{{שווי שוק חברה בורסאית|ID=ABC}}', 'Article', new Set()).after)
       .toBe('{{שווי שוק חברה בורסאית|ID=ABC}}');
@@ -77,11 +94,13 @@ describe('Israeli market value migration', () => {
   it('edits data, wrapper and articles in order and reports unresolved calls', async () => {
     const api = apiMock();
     const result = await migrateIsraeliMarketValues(api as any);
+
     expect(api.edit.mock.calls.map(([title, , , revid]) => [title, revid])).toStrictEqual([
       [dataTitle, 1], [templateTitle, 2], ['Article', 4], ['Unknown', 4],
     ]);
     expect(result).toStrictEqual({
-      pages: 5, edits: 4,
+      pages: 5,
+      edits: 4,
       skipped: [
         { title: 'Ambiguous', reasons: ['no ticker'] },
         { title: 'Missing', reasons: ['missing content or revision'] },
@@ -93,11 +112,16 @@ describe('Israeli market value migration', () => {
   it('stops on edit conflicts, unsuccessful edits, and missing template content', async () => {
     const api = apiMock();
     api.edit.mockResolvedValueOnce({ error: { code: 'editconflict' } });
+
     await expect(migrateIsraeliMarketValues(api as any)).rejects.toThrow('migration failed');
+
     api.edit.mockResolvedValueOnce({});
+
     await expect(migrateIsraeliMarketValues(api as any)).rejects.toThrow('migration failed');
     expect(api.edit).toHaveBeenCalledTimes(2);
+
     api.articleContent.mockResolvedValueOnce({ content: '', revid: 0 });
+
     await expect(migrateIsraeliMarketValues(api as any)).rejects.toThrow('Unable to read');
   });
 });

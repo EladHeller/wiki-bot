@@ -13,7 +13,7 @@ export default function migrateArticle(
   { templateName, isId, resolveId }: {
     templateName: string;
     isId: (id: string) => boolean;
-    resolveId: (id: string, available: ReadonlySet<string>) => string;
+    resolveId: (id: string, ids: ReadonlySet<string>) => string;
   },
 ) {
   const templates = parseWikiStructures(content, 0, title).filter(({ type }) => type === 'template');
