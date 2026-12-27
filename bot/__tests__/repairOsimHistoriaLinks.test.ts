@@ -5,7 +5,7 @@ import { JSDOM } from 'jsdom';
 import {
   episodeNumber, matchEpisode, replaceDirectUrl, sitePath, normalizeTitle, transcriptLength,
   isArchiveUrl, hasWaybackLink, REPAIR_REQUEST_HEADERS, waybackIndexUrl, selectWaybackCapture,
-  createWaybackRequester, WaybackRateLimitError, shouldInspectArchive,
+  createWaybackRequester, WaybackRateLimitError, shouldInspectArchive, citationTitles, readableTarget,
 } from '../scripts/oneTime/osimHistoriaRepairCore';
 
 describe('repair Osim Historia links', () => {
@@ -186,6 +186,34 @@ describe('repair Osim Historia links', () => {
     ])('does not detect an archive link from bare text or a different host: %s', (content) => {
       expect(hasWaybackLink(content)).toBe(false);
     });
+  });
+
+  it.each([
+    [`[https://web.archive.org/web/20240229113029/${old} archive]`, old, true],
+    [`[https://web.archive.org/web/20240229113029/${old.replace('www.', '')}/ archive]`, old, true],
+    [`[https://web.archive.org/web/20240229113029/${old}1 archive]`, old, false],
+    [`[https://web.archive.org/web/20240229113029/${old}?other=1 archive]`, old, false],
+    ['https://web.archive.org/', old, false],
+    [`https://web.archive.org/web/20240229113029/${old}`, 'invalid URL', false],
+  ] as const)('checks whether an archive refers to the same URL: %s', (content, original, expected) => {
+    expect(hasWaybackLink(content, original)).toBe(expected);
+  });
+
+  it('extracts exact citation titles from general link templates', () => {
+    const content = [
+      `{{קישור כללי|כתובת=${old}|כותרת=שם הפרק}}`,
+      `{{קישור כללי|כתובת=${old}1|כותרת=פרק אחר}}`,
+      `{{קישור כללי|כתובת=${old}}}`,
+      '{{קישור כללי}}',
+    ].join(' ');
+
+    expect(citationTitles(content, old, 'ערך')).toStrictEqual(['שם הפרק']);
+  });
+
+  it('decodes Hebrew path characters without changing reserved escapes or the query', () => {
+    expect(readableTarget('https://osimhistoria.com/podcast/%d7%90%2F%D7%91/?q=%D7%90'))
+      .toBe('https://osimhistoria.com/podcast/א%2Fב/?q=%D7%90');
+    expect(readableTarget(target)).toBe(target);
   });
 
   it.each([

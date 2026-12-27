@@ -6,11 +6,12 @@ import { findTemplates, getTemplateData, templateFromTemplateData } from '../../
 import {
   Episode, sitePath, normalizeTitle, matchEpisode, transcriptLength, replaceDirectUrl, isArchiveUrl, hasWaybackLink,
   REPAIR_REQUEST_HEADERS, WaybackKind, WaybackCapture, waybackIndexUrl, selectWaybackCapture,
-  WaybackRequester, WaybackRateLimitError, createWaybackRequester, shouldInspectArchive,
+  WaybackRequester, WaybackRateLimitError, createWaybackRequester, shouldInspectArchive, citationTitles, readableTarget,
 } from './osimHistoriaRepairCore';
 
 const ROOT = 'https://osimhistoria.com';
 const REPORT = 'osim-historia-repair.json';
+const REMAINING_REPORT = 'osim-historia-repair-remaining.json';
 const SUMMARY = 'תיקון קישורים שבורים לרשת עושים היסטוריה';
 const OLD_TEMPLATE = 'עושים היסטוריה';
 
@@ -25,7 +26,7 @@ type Decision = {
 type PagePlan = { title: string; revid: number; before: string; after: string };
 type Report = {
   complete: boolean;
-  archiveMode: 'index-only' | 'inspect-content';
+  archiveMode: 'index-only' | 'inspect-content' | 'live-only';
   decisions: { url: string; pages: string[]; decision: Decision }[];
   pages: PagePlan[];
   manual: { page: string; url?: string; reason: string }[];
@@ -54,7 +55,7 @@ function isMissing(document: Document) {
     .test(`${pageTitle(document)} ${document.title}`);
 }
 
-async function getCatalog(show: string): Promise<Episode[]> {
+async function getCatalog(show: string, firstPageOnly = false): Promise<Episode[]> {
   const catalog = new Map<string, Episode>();
   // The current site has server-rendered pagination in addition to its Load more button.
   for (let page = 1; page <= 100; page += 1) {
@@ -84,7 +85,7 @@ async function getCatalog(show: string): Promise<Episode[]> {
         parent = parent.parentElement;
       }
     });
-    if (!added) break;
+    if (!added || firstPageOnly) break;
     if (page === 100) throw new Error(`Catalog page limit reached: ${show}`);
   }
   return [...catalog.values()];
@@ -197,6 +198,7 @@ async function decide(
   catalogs: Map<string, Promise<Episode[]>>,
   requestWayback: WaybackRequester,
   inspectArchiveContent: boolean,
+  previous?: Decision,
 ): Promise<Decision> {
   const path = sitePath(url);
   if (!path || /^(podcast|show)\//.test(path)) return { status: 'unchanged', reason: 'Root or current URL format' };
@@ -212,14 +214,14 @@ async function decide(
     if (!isMissing(document) && redirectedPath?.startsWith('podcast/') && pageTitle(document)) {
       return { status: 'live', target: live.url, reason: 'Original URL redirects to a current episode' };
     }
-    if (!isMissing(document)) return { status: 'unresolved', reason: 'Original redirected to a different page' };
+    // A redirect to a generic page does not preclude a verified same-show replacement.
   } else if (![404, 410].includes(live.status)) {
     return { status: 'error', reason: `Original HTTP ${live.status}; not proven broken` };
   }
   const [show, ...rest] = path.split('/');
   if (!/^[a-z0-9-]+$/i.test(show)) return { status: 'unresolved', reason: 'Unrecognized legacy path' };
-  const catalog = catalogs.get(show) ?? getCatalog(show);
-  catalogs.set(show, catalog);
+  const catalog = !rest.length ? getCatalog(show, true) : catalogs.get(show) ?? getCatalog(show);
+  if (rest.length) catalogs.set(show, catalog);
   let episodes: Episode[] = [];
   let catalogError: string | undefined;
   try {
@@ -233,6 +235,15 @@ async function decide(
   let matches = rest.length ? matchEpisode(path, titles, episodes) : [];
   if (matches.length === 1 && await verifyEpisode(matches[0])) {
     return { status: 'live', target: matches[0].url, reason: 'Unique same-show catalog match, verified episode title' };
+  }
+  if (previous && !inspectArchiveContent) {
+    return {
+      status: 'unresolved',
+      archive: previous.archive,
+      reason: catalogError
+        ? `Catalog error: ${catalogError}` : 'No unique live replacement; archive inspection deferred',
+      candidates: matches.map((match) => match.url),
+    };
   }
   const archived = await archiveEpisode(url, requestWayback, inspectArchiveContent);
   if (archived.title && rest.length) {
@@ -265,8 +276,10 @@ async function inventory(api: IWikiApi): Promise<Map<string, Set<string>>> {
   return result;
 }
 
-async function scan(api: IWikiApi, inspectArchiveContent: boolean): Promise<Report> {
+async function scan(api: IWikiApi, inspectArchiveContent: boolean, previousReport?: Report): Promise<Report> {
   const urls = await inventory(api);
+  const previous = new Map(previousReport?.decisions.map(({ url, decision }) => [url, decision]));
+  const reportFile = previousReport ? REMAINING_REPORT : REPORT;
   const report: Report = {
     complete: false,
     archiveMode: inspectArchiveContent ? 'inspect-content' : 'index-only',
@@ -274,17 +287,20 @@ async function scan(api: IWikiApi, inspectArchiveContent: boolean): Promise<Repo
     pages: [],
     manual: [],
   };
+  if (previousReport) report.archiveMode = 'live-only';
   const requestWayback = createWaybackRequester(request);
   const catalogs = new Map<string, Promise<Episode[]>>();
   const pages = new Map<string, { content: string; revid: number }>();
   const changes = new Map<string, Map<string, Decision>>();
   for (const [url, titles] of urls) {
+    const prior = previous.get(url);
+    if (previousReport && (!prior || prior.status === 'unchanged')) continue;
     const citedTitles: string[] = [];
     for (const title of titles) {
       const page = pages.get(title) ?? await api.articleContent(title);
       pages.set(title, page);
       const { content } = page;
-      citedTitles.push(...externalTitles(content, url));
+      citedTitles.push(...externalTitles(content, url), ...citationTitles(content, url, title));
       for (const template of findTemplates(content, OLD_TEMPLATE, title)) {
         const args = getTemplateData(template, OLD_TEMPLATE, title).arrayData ?? [];
         if (args[0] && args[1] && sitePath(url) === `osimhistoria/${args[1].trim().replace(/^osimhistoria\//, '').replace(/\/$/, '')}`) {
@@ -294,10 +310,13 @@ async function scan(api: IWikiApi, inspectArchiveContent: boolean): Promise<Repo
     }
     let decision: Decision;
     try {
-      decision = await decide(url, citedTitles, catalogs, requestWayback, inspectArchiveContent);
+      decision = prior?.target
+        ? { ...prior } : await decide(url, citedTitles, catalogs, requestWayback, inspectArchiveContent, prior);
+      if (decision.status === 'live' && decision.target) decision.target = readableTarget(decision.target);
     } catch (error) {
-      decision = { status: 'error', reason: String(error) };
+      decision = { status: 'error', archive: prior?.archive, reason: String(error) };
     }
+    if (prior?.archive && !decision.archive && !decision.target) decision.archive = prior.archive;
     report.decisions.push({ url, pages: [...titles], decision });
     console.log(decision.status, url, decision.target ?? decision.reason);
     for (const title of titles) {
@@ -305,7 +324,7 @@ async function scan(api: IWikiApi, inspectArchiveContent: boolean): Promise<Repo
       changes.get(title)?.set(url, decision);
     }
     // Checkpoint so a slow Wayback run doesn't lose all the findings.
-    await fs.writeFile(REPORT, JSON.stringify(report, null, 2));
+    await fs.writeFile(reportFile, JSON.stringify(report, null, 2));
   }
   for (const [title, links] of changes) {
     const page = pages.get(title);
@@ -315,8 +334,8 @@ async function scan(api: IWikiApi, inspectArchiveContent: boolean): Promise<Repo
     for (const [url, decision] of links) {
       if (!decision.target) continue;
       // An existing archive reference should retain its original URL.
-      if (hasWaybackLink(content) && content.includes(url)) {
-        report.manual.push({ page: title, url, reason: 'Page contains an existing archive link; review before replacement' });
+      if (hasWaybackLink(content, url)) {
+        report.manual.push({ page: title, url, reason: 'URL has an existing archive link; review before replacement' });
         continue;
       }
       let updated = after;
@@ -350,7 +369,8 @@ async function scan(api: IWikiApi, inspectArchiveContent: boolean): Promise<Repo
         continue;
       }
       const id = args[1].trim().replace(/^osimhistoria\//, '').replace(/\/$/, '');
-      const candidate = [...links].filter(([url, decision]) => sitePath(url) === `osimhistoria/${id}`
+      const candidate = [...links].filter(([url, decision]) => !hasWaybackLink(content, url)
+        && sitePath(url) === `osimhistoria/${id}`
         && decision.status === 'live' && decision.target && sitePath(decision.target)?.startsWith('podcast/'));
       const targets = [...new Set(candidate.map(([, decision]) => decision.target))];
       const [target] = targets;
@@ -377,23 +397,19 @@ async function scan(api: IWikiApi, inspectArchiveContent: boolean): Promise<Repo
     }
   }
   report.complete = true;
-  await fs.writeFile(REPORT, JSON.stringify(report, null, 2));
-  console.log(`Report: ${REPORT}; ${report.decisions.length} unique URLs; ${report.pages.length} proposed page edits`);
+  await fs.writeFile(reportFile, JSON.stringify(report, null, 2));
+  console.log(`Report: ${reportFile}; ${report.decisions.length} unique URLs; ${report.pages.length} proposed page edits`);
   return report;
 }
 
-/** Run from bot/experiments/index.ts with the authenticated API.
- * Default is read-only and uses the CDX index without replaying archive pages.
- * Pass inspectArchiveContent=true only for a separate content inspection run.
- * Inspect the finished JSON report before passing apply=true.
- */
-export default async function repairOsimHistoriaLinks(api: IWikiApi, apply = false, inspectArchiveContent = false) {
-  if (!apply) {
-    await scan(api, inspectArchiveContent);
-    return;
-  }
-  const report = JSON.parse(await fs.readFile(REPORT, 'utf8')) as Report;
-  if (!report.complete) throw new Error('Scan did not finish; refusing to apply incomplete report');
+async function loadReport(file: string): Promise<Report> {
+  const report = JSON.parse(await fs.readFile(file, 'utf8')) as Report;
+  if (!report.complete) throw new Error('Scan did not finish; refusing to use incomplete report');
+  return report;
+}
+
+async function applyReport(api: IWikiApi, file: string) {
+  const report = await loadReport(file);
   for (const page of report.pages) {
     const current = await api.articleContent(page.title);
     if (current.revid !== page.revid || current.content !== page.before) {
@@ -404,4 +420,20 @@ export default async function repairOsimHistoriaLinks(api: IWikiApi, apply = fal
     await api.edit(page.title, SUMMARY, page.after, page.revid);
     console.log('Updated', page.title);
   }
+}
+
+export default async function repairOsimHistoriaLinks(api: IWikiApi, apply = false, inspectArchiveContent = false) {
+  if (!apply) {
+    await scan(api, inspectArchiveContent);
+    return;
+  }
+  await applyReport(api, REPORT);
+}
+
+export async function repairRemainingOsimHistoriaLinks(api: IWikiApi, apply = false) {
+  if (!apply) {
+    await scan(api, false, await loadReport(REPORT));
+    return;
+  }
+  await applyReport(api, REMAINING_REPORT);
 }

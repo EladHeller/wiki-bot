@@ -1,3 +1,5 @@
+import { findTemplates, getTemplateData } from '../../wiki/newTemplateParser';
+
 export const REPAIR_REQUEST_HEADERS = new Headers({
   'User-Agent': 'Sapper-bot (Hebrew Wikipedia link repair; https://he.wikipedia.org/wiki/User:Sapper-bot)',
 });
@@ -90,9 +92,27 @@ export function isArchiveUrl(url: string, replayOnly = false): boolean {
   }
 }
 
-export function hasWaybackLink(content: string): boolean {
-  return [...content.matchAll(/https?:\/\/[^\s<>{}[\]|]+/gi)]
-    .some(([url]) => isArchiveUrl(url, true));
+export function hasWaybackLink(content: string, original?: string): boolean {
+  return [...content.matchAll(/https?:\/\/[^\s<>{}[\]|]+/gi)].some(([url]) => {
+    if (!isArchiveUrl(url, true)) return false;
+    if (!original) return true;
+    const archived = url.match(/\/web\/[^/]+\/(https?:\/\/.+)$/i)?.[1];
+    const path = sitePath(original);
+    return !!archived && path !== undefined && sitePath(archived) === path
+      && new URL(archived).search === new URL(original).search;
+  });
+}
+
+export function citationTitles(content: string, url: string, page: string): string[] {
+  const name = 'קישור כללי';
+  return findTemplates(content, name, page)
+    .map((template) => getTemplateData(template, name, page).keyValueData ?? {})
+    .filter((data) => data.כתובת === url && !!data.כותרת)
+    .map((data) => data.כותרת);
+}
+
+export function readableTarget(url: string): string {
+  return url.replace(/^[^?#]+/, (path) => path.replace(/%D[67]%[89AB][0-9A-F]/gi, decodeURIComponent));
 }
 
 export function episodeNumber(value: string): number | undefined {
