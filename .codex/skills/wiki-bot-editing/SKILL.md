@@ -28,6 +28,11 @@ description: Guides Hebrew Wikipedia and Wikidata editing, parsing, and API usag
 - Coverage must remain at 100% for statements, branches, functions, and lines. There are no exceptions for generated code, one-off scripts, defensive branches, or error paths; either test the behavior or reshape the code so the requirement remains meaningful.
 - Do not finish wiki editing work until `npm run test:ci` has passed locally.
 
+## Pull request hygiene
+
+- Submit each pull request with one well-organized commit. Squash or amend intermediate implementation and CI-fix commits before handing the PR over for review.
+- Force-push the PR's own branch when necessary, preferably with `--force-with-lease` (or an equivalent expected-head check). Never overwrite someone else's changes or force-push the target branch. Verify the final PR diff, single commit, and CI status before reporting it ready.
+
 ## Bot reports
 
 - Include all findings by default. Verify size limits against real data.
