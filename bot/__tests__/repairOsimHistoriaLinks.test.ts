@@ -2,12 +2,20 @@ import { describe, expect, it } from '@jest/globals';
 import { JSDOM } from 'jsdom';
 import {
   episodeNumber, matchEpisode, replaceDirectUrl, sitePath, normalizeTitle, transcriptLength,
-  isArchiveUrl, hasWaybackLink,
+  isArchiveUrl, hasWaybackLink, REPAIR_REQUEST_HEADERS,
 } from '../scripts/oneTime/osimHistoriaRepairCore';
 
 describe('repair Osim Historia links', () => {
   const old = 'https://www.osimhistoria.com/osimhistoria/oh_ep_230';
   const target = 'https://osimhistoria.com/podcast/עושים-היסטוריה-230/';
+
+  it.each(['GET', 'HEAD'])('constructs a valid HTTP %s request with the bot headers', (method) => {
+    const request = new Request(old, { method, headers: REPAIR_REQUEST_HEADERS });
+
+    expect(request.headers.get('user-agent')).toBe(
+      'Sapper-bot (Hebrew Wikipedia link repair; https://he.wikipedia.org/wiki/User:Sapper-bot)',
+    );
+  });
 
   it.each([
     [old, 'osimhistoria/oh_ep_230'],

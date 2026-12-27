@@ -1,3 +1,7 @@
+export const REPAIR_REQUEST_HEADERS = new Headers({
+  'User-Agent': 'Sapper-bot (Hebrew Wikipedia link repair; https://he.wikipedia.org/wiki/User:Sapper-bot)',
+});
+
 export type Episode = { url: string; title: string };
 
 export function sitePath(url: string): string | undefined {
