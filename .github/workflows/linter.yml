@@ -45,6 +45,11 @@ jobs:
           npm ci
           cd ..
 
+      - name: Test and bundle independent Wikipedia MCP
+        run: |
+          node --test --experimental-test-coverage --test-coverage-include='mcp/{wiki,tools,server,errors}.mjs' --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 mcp/test/*.node-check.mjs
+          node mcp/build.mjs
+
       - name: Type check
         run: npm run type-check
 
