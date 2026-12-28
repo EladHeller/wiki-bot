@@ -25,6 +25,31 @@ function validateConfig(config: Partial<WikiApiConfig> = defaultConfig): config 
 }
 
 const RETRY_CODES = ['read ETIMEDOUT', 'read ECONNRESET'];
+const MAXLAG_SECONDS = 5;
+const MAXLAG_MAX_RETRIES = 3;
+
+function withMaxlag(path: string, method?: string, data?: Record<string, any>) {
+  if (method?.toUpperCase() !== 'POST') {
+    return path;
+  }
+  const inData = data instanceof URLSearchParams && data.has('maxlag');
+  if (inData || /[?&]maxlag=/.test(path)) {
+    return path;
+  }
+  return `${path}${path.includes('?') ? '&' : '?'}maxlag=${MAXLAG_SECONDS}`;
+}
+
+function maxlagDelayMs(retryAfter: string | undefined, retryCount: number) {
+  const seconds = Number(retryAfter);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return seconds * 1000;
+  }
+  return MAXLAG_SECONDS * 1000 * (2 ** retryCount);
+}
+
+function isMaxlagError(error: any, status?: number, retryAfter?: string) {
+  return error?.code === 'maxlag' || (status === 503 && Boolean(retryAfter));
+}
 
 export default function BaseWikiApi(apiConfig: Partial<WikiApiConfig>): IBaseWikiApi {
   const botName = process.env.BOT_NAME;
@@ -82,7 +107,13 @@ export default function BaseWikiApi(apiConfig: Partial<WikiApiConfig>): IBaseWik
     return authenticatedUsername;
   }
 
-  async function request(path: string, method?: string, data?: Record<string, any>, retryCount = 0): Promise<any> {
+  async function request(
+    path: string,
+    method?: string,
+    data?: Record<string, any>,
+    retryCount = 0,
+    maxlagRetryCount = 0,
+  ): Promise<any> {
     let tracked: ReturnType<typeof trackWrite>;
     const writer = currentRun()?.writer;
     try {
@@ -91,7 +122,7 @@ export default function BaseWikiApi(apiConfig: Partial<WikiApiConfig>): IBaseWik
       }
       const read = trackRead(config.baseUrl, path, method);
       const queryDetails: Record<string, any> = {
-        url: config.baseUrl + (read?.path ?? path),
+        url: config.baseUrl + (read?.path ?? withMaxlag(path, method, data)),
         method: method ?? 'GET',
       };
       tracked = trackWrite(config.baseUrl, path, method, data, getUsername);
@@ -101,6 +132,12 @@ export default function BaseWikiApi(apiConfig: Partial<WikiApiConfig>): IBaseWik
       const result = await client(queryDetails);
 
       if (result.data.error) {
+        if (isMaxlagError(result.data.error) && maxlagRetryCount < MAXLAG_MAX_RETRIES) {
+          console.log(`maxlag, retrying ${maxlagRetryCount + 1} time`);
+          const delay = maxlagDelayMs(result.headers?.['retry-after'], maxlagRetryCount);
+          await new Promise((resolve) => { setTimeout(resolve, delay); });
+          return request(path, method, data, retryCount, maxlagRetryCount + 1);
+        }
         logger.logError(JSON.stringify(result.data.error, null, 2));
         throw new Error(`Failed to ${method?.toUpperCase() === 'GET' ? 'get data' : 'perform action'}`);
       }
@@ -111,10 +148,17 @@ export default function BaseWikiApi(apiConfig: Partial<WikiApiConfig>): IBaseWik
       }
       return result.data;
     } catch (e) {
+      const retryAfter = e.response?.headers?.['retry-after'];
+      if (isMaxlagError(e.response?.data?.error, e.response?.status, retryAfter)
+        && maxlagRetryCount < MAXLAG_MAX_RETRIES) {
+        console.log(`maxlag, retrying ${maxlagRetryCount + 1} time`);
+        await new Promise((resolve) => { setTimeout(resolve, maxlagDelayMs(retryAfter, maxlagRetryCount)); });
+        return request(path, method, data, retryCount, maxlagRetryCount + 1);
+      }
       if (RETRY_CODES.includes(e.message) && retryCount < 3) {
         console.log(`retrying ${retryCount + 1} time`);
         await new Promise((resolve) => { setTimeout(resolve, 500); });
-        return request(path, method, data, retryCount + 1);
+        return request(path, method, data, retryCount + 1, maxlagRetryCount);
       }
       if (tracked) writer?.writeFailed();
       const error = e.message || e.data || e.toString();

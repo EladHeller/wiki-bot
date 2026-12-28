@@ -756,6 +756,37 @@ Resources:
             Name: template-data-maps-scheduler
             Enabled: false
 
+  MarketCapChartsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: market-cap-charts-function
+      Handler: dist/marketCapCharts/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
+      ReservedConcurrentExecutions: 1
+      Events:
+        SchedulePart1:
+          Type: Schedule
+          Properties:
+            Schedule: cron(0 8 ? * SUN *)
+            Name: market-cap-charts-scheduler-1
+            Enabled: false
+            Input: '{"apply": true, "offset": 0, "limit": 100}'
+        SchedulePart2:
+          Type: Schedule
+          Properties:
+            Schedule: cron(20 8 ? * SUN *)
+            Name: market-cap-charts-scheduler-2
+            Enabled: false
+            Input: '{"apply": true, "offset": 100, "limit": 100}'
+        SchedulePart3:
+          Type: Schedule
+          Properties:
+            Schedule: cron(40 8 ? * SUN *)
+            Name: market-cap-charts-scheduler-3
+            Enabled: false
+            Input: '{"apply": true, "offset": 200, "limit": 100}'
+
   MainPageCheckFunction:
     Type: AWS::Serverless::Function
     Properties:

@@ -1,0 +1,292 @@
+export const MARKET_CAP_DATA_TEMPLATE = 'תבנית:שווי שוק חברה בורסאית/נתונים';
+export const MAYA_COMPANIES_TEMPLATE = 'תבנית:חברות מאיה/נתונים';
+export const MAYA_COMPANY_NAMES_TEMPLATE = 'תבנית:חברות מאיה/שם מלא/נתונים';
+export const MAYA_WIKIDATA_TEMPLATE = 'תבנית:חברות מאיה/ויקינתונים/נתונים';
+export const COMMONS_PAGE_PREFIX = 'Data:Market capitalization/TASE';
+export const EDIT_INTERVAL_MS = 5_000;
+
+export type MarketCapPoint = [string, number];
+
+export type Company = {
+  mayaId: number;
+  articleTitle: string;
+  companyName: string;
+  wikidataId?: string;
+};
+
+export type CompanySeries = Company & {
+  points: MarketCapPoint[];
+};
+
+const HEBREW_MONTHS: Record<string, number> = {
+  ינואר: 1,
+  פברואר: 2,
+  מרץ: 3,
+  אפריל: 4,
+  מאי: 5,
+  יוני: 6,
+  יולי: 7,
+  אוגוסט: 8,
+  ספטמבר: 9,
+  אוקטובר: 10,
+  נובמבר: 11,
+  דצמבר: 12,
+};
+
+const UNIT_TO_BILLIONS: Record<string, number> = {
+  אלף: 1e-6,
+  מיליון: 1e-3,
+  מיליארד: 1,
+  טריליון: 1e3,
+};
+
+export function parseHebrewValueDate(text: string): string | null {
+  const match = text.trim().match(/^(\d{1,2}) ב?([א-ת]+) (\d{4})$/);
+  if (!match || !HEBREW_MONTHS[match[2]]) {
+    return null;
+  }
+  const day = match[1].padStart(2, '0');
+  const month = String(HEBREW_MONTHS[match[2]]).padStart(2, '0');
+  return `${match[3]}-${month}-${day}`;
+}
+
+export function roundBillions(value: number): number {
+  return Math.round(value * 1e6) / 1e6;
+}
+
+export function parsePrettyMarketValue(text: string): number | null {
+  const match = text.trim().match(/^([\d,]+(?:\.\d+)?)\s*\[\[(?:1000 \(מספר\)\|)?(אלף|מיליון|מיליארד|טריליון)\]\]/);
+  if (!match) {
+    return null;
+  }
+  const value = Number(match[1].replaceAll(',', '')) * UNIT_TO_BILLIONS[match[2]];
+  return Number.isFinite(value) && value > 0 ? roundBillions(value) : null;
+}
+
+export function mayaValueToBillions(marketValue: number | null): number | null {
+  if (marketValue == null || !Number.isFinite(marketValue) || marketValue <= 0) {
+    return null;
+  }
+  return roundBillions(marketValue / 1e9);
+}
+
+export function correctionDateToIsoDate(correctionDate: string): string | null {
+  const date = new Date(correctionDate);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+  return date.toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
+}
+
+export type ParsedPoint = {
+  date: string;
+  value: number;
+  dated: boolean;
+};
+
+export type ParsedRevision = {
+  points: Map<number, ParsedPoint>;
+};
+
+export function parseDataTemplateData(data: Record<string, string>): ParsedRevision | null {
+  const globalDate = data.timestamp ? parseHebrewValueDate(data.timestamp) : null;
+  const points = new Map<number, ParsedPoint>();
+  Object.entries(data).forEach(([key, text]) => {
+    if (!/^\d+$/.test(key)) {
+      return;
+    }
+    const value = parsePrettyMarketValue(text);
+    const companyDate = data[`${key}/date`] ? parseHebrewValueDate(data[`${key}/date`]) : null;
+    const date = companyDate ?? globalDate;
+    if (value != null && date) {
+      points.set(Number(key), { date, value, dated: companyDate != null });
+    }
+  });
+  return points.size ? { points } : null;
+}
+
+export function buildSeriesByCompany(
+  revisionsNewestFirst: ParsedRevision[],
+): Map<number, MarketCapPoint[]> {
+  const byCompany = new Map<number, Map<string, number>>();
+  const datedDates = new Map<number, Set<string>>();
+  revisionsNewestFirst.forEach(({ points }) => {
+    points.forEach(({ date, value, dated }, mayaId) => {
+      const companyPoints = byCompany.get(mayaId) ?? new Map<string, number>();
+      const companyDatedDates = datedDates.get(mayaId) ?? new Set<string>();
+      if (dated) {
+        if (!companyDatedDates.has(date)) {
+          companyPoints.set(date, value);
+          companyDatedDates.add(date);
+        }
+      } else if (!companyDatedDates.has(date)) {
+        companyPoints.set(date, value);
+      }
+      byCompany.set(mayaId, companyPoints);
+      datedDates.set(mayaId, companyDatedDates);
+    });
+  });
+  return new Map([...byCompany.entries()].map(([mayaId, points]) => [
+    mayaId,
+    [...points.entries()].sort(([a], [b]) => a.localeCompare(b)),
+  ]));
+}
+
+export function oneYearBefore(isoDate: string): string {
+  const date = new Date(`${isoDate}T00:00:00Z`);
+  date.setUTCFullYear(date.getUTCFullYear() - 1);
+  return date.toISOString().slice(0, 10);
+}
+
+export function hasYearOfHistory(points: MarketCapPoint[], todayIsoDate: string): boolean {
+  return points.length > 0 && points[0][0] <= oneYearBefore(todayIsoDate);
+}
+
+export function eligibleCompanies(
+  companies: Company[],
+  seriesByCompany: Map<number, MarketCapPoint[]>,
+  todayIsoDate: string,
+): CompanySeries[] {
+  return companies
+    .map((company) => ({ ...company, points: seriesByCompany.get(company.mayaId) ?? [] }))
+    .filter(({ points }) => hasYearOfHistory(points, todayIsoDate))
+    .sort((a, b) => a.mayaId - b.mayaId);
+}
+
+export function mergePoints(
+  existing: MarketCapPoint[],
+  additions: MarketCapPoint[],
+): MarketCapPoint[] {
+  const byDate = new Map(existing);
+  additions.forEach(([date, value]) => byDate.set(date, value));
+  return [...byDate.entries()].sort(([a], [b]) => a.localeCompare(b));
+}
+
+export function recentPoints(points: MarketCapPoint[], sinceIsoDate: string): MarketCapPoint[] {
+  return points.filter(([date]) => date >= sinceIsoDate);
+}
+
+export function daysBefore(isoDate: string, days: number): string {
+  const date = new Date(`${isoDate}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() - days);
+  return date.toISOString().slice(0, 10);
+}
+
+export function dataPageTitle(mayaId: number): string {
+  return `${COMMONS_PAGE_PREFIX}/${mayaId}.tab`;
+}
+
+export function chartPageTitle(mayaId: number): string {
+  return `${COMMONS_PAGE_PREFIX}/${mayaId}.chart`;
+}
+
+export function buildTabularData(company: Company, points: MarketCapPoint[]): string {
+  if (points.length === 0) {
+    throw new Error(`No market-cap points for Maya company ${company.mayaId}`);
+  }
+  return JSON.stringify({
+    license: 'CC0-1.0',
+    description: {
+      he: `שווי השוק של ${company.articleTitle} (${company.companyName}), `
+        + `חברה הנסחרת בבורסה לניירות ערך בתל אביב (TASE), מזהה מאי״ה ${company.mayaId}`
+        + `${company.wikidataId ? `, ויקינתונים ${company.wikidataId}` : ''}. `
+        + 'במיליארדי ש״ח, נקודה לכל יום מסחר. '
+        + 'הנקודות הראשונות שוחזרו מגרסאות דף הנתונים של Sapper-bot בוויקיפדיה העברית; '
+        + 'נקודות חדשות מתווספות ישירות ממאי״ה.',
+      en: `Market capitalization of ${company.companyName} (${company.articleTitle}), `
+        + `a company listed on the Tel Aviv Stock Exchange (TASE), Maya ID ${company.mayaId}`
+        + `${company.wikidataId ? `, Wikidata ${company.wikidataId}` : ''}. `
+        + 'In billions of ILS, one point per trading day. Early points were reconstructed '
+        + 'from Sapper-bot data-page revisions on Hebrew Wikipedia; new points are appended '
+        + 'directly from Maya.',
+    },
+    sources: `[https://maya.tase.co.il/company/${company.mayaId}?view=details `
+      + 'Maya (Tel Aviv Stock Exchange)], via Sapper-bot',
+    schema: {
+      fields: [
+        {
+          name: 'date',
+          type: 'string',
+          title: { he: 'תאריך', en: 'Date' },
+        },
+        {
+          name: 'marketCap',
+          type: 'number',
+          title: { he: 'שווי שוק (מיליארד ש״ח)', en: 'Market cap (billion ILS)' },
+        },
+      ],
+    },
+    data: points,
+  }, null, 2);
+}
+
+export function buildChartDefinition(company: Company): string {
+  return JSON.stringify({
+    license: 'CC0-1.0',
+    version: 1,
+    source: `Market capitalization/TASE/${company.mayaId}.tab`,
+    type: 'line',
+    title: {
+      he: `שווי השוק של ${company.articleTitle}`,
+      en: `Market capitalization of ${company.companyName}`,
+    },
+    xAxis: {
+      title: { he: 'תאריך', en: 'Date' },
+    },
+    yAxis: {
+      title: { he: 'שווי שוק (מיליארד ש״ח)', en: 'Market cap (billion ILS)' },
+    },
+  }, null, 2);
+}
+
+export function parseTabularPoints(content: string): MarketCapPoint[] | null {
+  try {
+    const parsed = JSON.parse(content) as { data?: unknown };
+    if (!Array.isArray(parsed.data)) {
+      return null;
+    }
+    const points = parsed.data.filter(
+      (row): row is MarketCapPoint => Array.isArray(row)
+        && typeof row[0] === 'string'
+        && typeof row[1] === 'number'
+        && Number.isFinite(row[1]),
+    );
+    return points.length === parsed.data.length ? points : null;
+  } catch {
+    return null;
+  }
+}
+
+export type CompanyPlan = {
+  company: CompanySeries;
+  action: 'create' | 'update' | 'unchanged' | 'skip-no-current-value';
+  newPoints: MarketCapPoint[];
+  totalPoints: number;
+};
+
+export function formatReport(plans: CompanyPlan[], date: string, applied: boolean): string {
+  const count = (action: CompanyPlan['action']) => plans.filter((plan) => plan.action === action).length;
+  const lines = plans.map((plan) => {
+    const { company } = plan;
+    const first = company.points[0]?.[0] ?? '-';
+    const last = company.points.at(-1)?.[0] ?? '-';
+    return `| ${company.mayaId} || [[${company.articleTitle}]] || ${plan.action} `
+      + `|| ${plan.newPoints.length} || ${plan.totalPoints} || ${first} || ${last}`;
+  });
+  return [
+    '{{לא לארכוב}}',
+    `דוח ${applied ? 'ריצת' : 'תכנון'} גרפי שווי שוק, ${date}.`,
+    '',
+    `חברות זכאיות (ערך בוויקיפדיה ושנה ומעלה של היסטוריה): ${plans.length}. `
+      + `ליצירה: ${count('create')}, לעדכון: ${count('update')}, `
+      + `ללא שינוי: ${count('unchanged')}, בלי ערך נוכחי ממאי"ה: ${count('skip-no-current-value')}.`,
+    '',
+    '{| class="wikitable sortable"',
+    '! מזהה מאי"ה !! ערך !! פעולה !! נקודות חדשות !! סך נקודות !! מתאריך !! עד תאריך',
+    '|-',
+    ...lines.flatMap((line) => [line, '|-']),
+    '|}',
+    '',
+    '[[קטגוריה:דפי בוט]]',
+  ].join('\n');
+}
