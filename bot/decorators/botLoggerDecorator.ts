@@ -91,11 +91,14 @@ const writeLogsToWiki = async (
   );
 };
 
+const publishLogsOnWorkingDay = shabathProtectorDecorator(writeLogsToWiki);
+
 type BotLoggerOptions = {
   botName: string;
   botId?: string;
   executionId?: string;
   wikiApi?: IWikiApi;
+  publishLogs?: boolean;
 };
 
 export function runWithBotLogger<T>(
@@ -104,7 +107,9 @@ export function runWithBotLogger<T>(
   requestedId: unknown,
   remainingMs?: number,
 ) {
-  const { botName, botId, executionId } = options;
+  const {
+    botName, botId, executionId, publishLogs = true,
+  } = options;
   const context: BotLoggerContext = { botName, logs: [] };
 
   return loggerAsyncLocalStorage.run(context, () => withRun(requestedId, async () => {
@@ -120,9 +125,9 @@ export function runWithBotLogger<T>(
       throw error;
     } finally {
       await currentRun()?.writer?.flush();
-      if (api && loggedIn) {
+      if (api && loggedIn && publishLogs) {
         try {
-          await writeLogsToWiki(api, context);
+          await publishLogsOnWorkingDay(api, context);
         } catch (logError) {
           console.error('Failed to write logs to wiki:', logError);
         }

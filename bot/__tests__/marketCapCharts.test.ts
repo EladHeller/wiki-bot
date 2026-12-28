@@ -26,6 +26,7 @@ import WikiApiMock from '../../testConfig/mocks/wikiApi.mock';
 const wikiApiFactoryMock: any = jest.fn(() => WikiApiMock());
 const baseWikiApiMock: any = jest.fn(() => ({}));
 const getMarketValueByIdMock: any = jest.fn();
+const markRunFailedMock = jest.fn();
 
 jest.unstable_mockModule('../API/mayaMarketValue', () => ({
   getMarketValueById: getMarketValueByIdMock,
@@ -35,6 +36,9 @@ jest.unstable_mockModule('../decorators/shabathProtector', () => ({
 }));
 jest.unstable_mockModule('../runHistory/identity', () => ({
   withRun: async (_runId: string, fn: any) => fn(),
+  currentRun: () => undefined,
+  runIdFromEvent: (event: any) => event?.runId,
+  markRunFailed: markRunFailedMock,
 }));
 jest.unstable_mockModule('../wiki/BaseWikiApi', () => ({ default: baseWikiApiMock }));
 jest.unstable_mockModule('../wiki/WikiApi', () => ({ default: wikiApiFactoryMock }));
@@ -43,6 +47,7 @@ const {
   applyPlans,
   COMMONS_APPROVAL,
   createMarketCapChartsDeps,
+  createSeedSeriesReader,
   main,
   planCompanies,
   readCompanies,
@@ -63,10 +68,19 @@ const company: CompanySeries = {
   points: [['2024-02-29', 13.3], ['2026-12-25', 20.3]],
 };
 
+const editSuccess = { edit: { result: 'Success' } };
+
+function writingApiMock() {
+  const api = WikiApiMock();
+  api.edit.mockResolvedValue(editSuccess as any);
+  api.create.mockResolvedValue(editSuccess);
+  return api;
+}
+
 function makeDeps(overrides: Record<string, any> = {}) {
   return {
-    heApi: WikiApiMock(),
-    commonsApi: WikiApiMock(),
+    heApi: writingApiMock(),
+    commonsApi: writingApiMock(),
     fetchMaya: jest.fn(async (mayaId: number) => ({
       id: mayaId,
       marketValue: 20_400_000,
@@ -100,8 +114,9 @@ function mockRunInputs(deps: any, companiesData: Record<string, string>) {
     'תבנית:חברות מאיה/ויקינתונים/נתונים': templateContent({}),
   };
   deps.heApi.articleContent.mockImplementation(async (title: string) => ({
-    content: contents[title], revid: 1,
+    content: contents[title] ?? '', revid: 1,
   }));
+  deps.heApi.info.mockResolvedValue([{ title: 'תבנית:שווי שוק חברה בורסאית/נתונים', lastrevid: 1 }]);
   deps.heApi.getArticleRevisions.mockImplementation(async function* revisions() {
     yield [{
       slots: {
@@ -133,6 +148,7 @@ function statefulCommons(deps: any, state: Map<string, string>, chartFailures = 
       throw new Error('chart failed');
     }
     state.set(title, content);
+    return editSuccess;
   });
 }
 
@@ -592,12 +608,13 @@ describe('market cap charts applying', () => {
   });
 
   it('defers remaining edits when the invocation approaches its deadline and can resume', async () => {
-    const remainingMs = jest.fn().mockReturnValueOnce(200000).mockReturnValueOnce(200000).mockReturnValue(80000);
+    const remainingMs = jest.fn().mockReturnValue(200000);
     const deps = makeDeps({ remainingMs });
     const state = new Map<string, string>();
     statefulCommons(deps, state);
     const second = { ...company, mayaId: 231 };
     const plans = await planCompanies(deps, [company, second]);
+    remainingMs.mockReturnValueOnce(200000).mockReturnValueOnce(200000).mockReturnValue(80000);
 
     await expect(applyPlans(deps, plans)).resolves.toStrictEqual({
       edits: 1,
@@ -628,6 +645,27 @@ describe('market cap charts applying', () => {
       edits: 0, outcomes: [{ mayaId: 230, edits: 0, status: 'completed' }],
     });
   });
+
+  it.each([{ edit: { result: 'Failure' } }, {}, undefined])(
+    'does not count an unconfirmed write as a successful edit (%o)',
+    async (response) => {
+      const deps = makeDeps();
+      statefulCommons(deps, new Map());
+      const second = { ...company, mayaId: 231 };
+      const plans = await planCompanies(deps, [company, second]);
+      deps.commonsApi.create.mockResolvedValueOnce(response);
+
+      await expect(applyPlans(deps, plans)).resolves.toStrictEqual({
+        edits: 2,
+        outcomes: [
+          { mayaId: 230, edits: 0, status: 'failed' },
+          { mayaId: 231, edits: 2, status: 'completed' },
+        ],
+      });
+      expect(deps.commonsApi.create.mock.calls.map(([title]: any) => title))
+        .toStrictEqual([dataPageTitle(230), dataPageTitle(231), chartPageTitle(231)]);
+    },
+  );
 
   it('continues after a write failure and rate-limits subsequent attempts', async () => {
     const deps = makeDeps();
@@ -693,6 +731,74 @@ describe('market cap charts reading and running', () => {
     const series = await readSeedSeries(deps.heApi);
 
     expect(series.get(230)).toStrictEqual([['2024-02-29', 13.3], ['2026-12-25', 20.3]]);
+  });
+
+  it('reuses history for an unchanged source revision and refreshes when it changes', async () => {
+    const deps = makeDeps();
+    mockRunInputs(deps, { 230: 'בזק' });
+    const read = createSeedSeriesReader();
+    const checkTime = jest.fn();
+    const first = await read(deps.heApi, checkTime);
+
+    await expect(read(deps.heApi, checkTime)).resolves.toBe(first);
+    expect(deps.heApi.getArticleRevisions).toHaveBeenCalledTimes(1);
+
+    deps.heApi.info.mockResolvedValue([{ lastrevid: 2 }]);
+    const second = await read(deps.heApi, checkTime);
+
+    expect([second !== first, second, deps.heApi.getArticleRevisions.mock.calls.length])
+      .toStrictEqual([true, first, 2]);
+
+    deps.heApi.info.mockResolvedValue([]);
+    await read(deps.heApi, checkTime);
+    await read(deps.heApi, checkTime);
+
+    expect(deps.heApi.getArticleRevisions).toHaveBeenCalledTimes(4);
+  });
+
+  it('stops reading revisions when time expires and does not reuse an incomplete cache', async () => {
+    const deps = makeDeps();
+    mockRunInputs(deps, { 230: 'בזק' });
+    const read = createSeedSeriesReader();
+    const checkTime = jest.fn();
+    checkTime.mockReturnValueOnce(undefined).mockReturnValueOnce(undefined)
+      .mockImplementationOnce(() => { throw new Error('deadline'); });
+
+    await expect(read(deps.heApi, checkTime)).rejects.toThrow('deadline');
+    await expect(read(deps.heApi, checkTime)).resolves.toBeInstanceOf(Map);
+    expect(deps.heApi.getArticleRevisions).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops planning Maya requests before the deadline and defers remaining companies', async () => {
+    let remaining = 200_000;
+    const deps = makeDeps({ remainingMs: () => remaining });
+    const second = { ...company, mayaId: 231 };
+    statefulCommons(deps, new Map());
+    deps.fetchMaya.mockImplementationOnce(async () => {
+      remaining = 80_000;
+      return { id: 230, marketValue: 20_400_000, correctionDate: '2026-12-28' };
+    });
+
+    const plans = await planCompanies(deps, [company, second]);
+
+    expect(plans.map(({ action }) => action)).toStrictEqual(['create', 'deferred']);
+    expect(deps.fetchMaya).toHaveBeenCalledTimes(1);
+    expect((await applyPlans(deps, plans)).outcomes.map(({ status }) => status))
+      .toStrictEqual(['deferred', 'deferred']);
+  });
+
+  it('does not hide an unexpected error when reading Commons pages', async () => {
+    const deps = makeDeps();
+    deps.commonsApi.info.mockRejectedValue(new Error('API unavailable'));
+
+    await expect(planCompanies(deps, [company])).rejects.toThrow('API unavailable');
+  });
+
+  it('fails before reading the history when the initial time budget is exhausted', async () => {
+    const deps = makeDeps({ remainingMs: () => 20_000 });
+
+    await expect(runMarketCapCharts(deps)).rejects.toThrow('Not enough time remaining');
+    expect(deps.heApi.getArticleRevisions).not.toHaveBeenCalled();
   });
 
   it('refuses apply before approval and dryRun with apply', async () => {
@@ -852,7 +958,50 @@ describe('market cap charts reading and running', () => {
 
     expect(result).toMatchObject({ deferred: 1, edits: 0, failed: 0 });
     expect(result.report).toContain('נדחה עקב מגבלת זמן || 0');
+    expect(markRunFailedMock).toHaveBeenCalledTimes(1);
     expect(deps.commonsApi.create).not.toHaveBeenCalled();
+  });
+
+  it('marks a report-only planning failure in the run history and publishes its error log', async () => {
+    const deps = makeDeps();
+    mockRunInputs(deps, { 230: 'בזק' });
+    deps.heApi.getPage.mockResolvedValue({ missing: '' });
+    deps.fetchMaya.mockRejectedValue(new Error('Maya unavailable'));
+
+    const result = await main({}, undefined, deps);
+
+    expect(result.failed).toBe(1);
+    expect(markRunFailedMock).toHaveBeenCalledTimes(1);
+    expect(deps.heApi.edit).toHaveBeenCalledWith(
+      expect.stringContaining('לוג ריצות'),
+      expect.any(String),
+      expect.stringContaining('Maya unavailable'),
+      1,
+    );
+
+    await main({ dryRun: true }, undefined, deps);
+
+    expect(deps.heApi.edit).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks a partially deferred report-only run as incomplete', async () => {
+    const deps = makeDeps();
+    mockRunInputs(deps, { 230: 'בזק' });
+    const result = await main({ dryRun: true }, { getRemainingTimeInMillis: () => 80_000 }, deps);
+
+    expect(result).toMatchObject({ failed: 0, deferred: 1 });
+    expect(result.report).toContain('נדחו עקב מגבלת זמן: 1');
+    expect(markRunFailedMock).toHaveBeenCalledTimes(1);
+    expect(deps.fetchMaya).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unconfirmed report publication', async () => {
+    const deps = makeDeps();
+    mockRunInputs(deps, { 230: 'בזק' });
+    deps.heApi.getPage.mockResolvedValue({ missing: '' });
+    deps.heApi.create.mockResolvedValue({ edit: { result: 'Failure' } });
+
+    await expect(main({}, undefined, deps)).rejects.toThrow('MediaWiki did not confirm the edit');
   });
 
   it('returns a compact report-only Lambda response at realistic history size', async () => {
@@ -904,7 +1053,7 @@ describe('market cap charts reading and running', () => {
     const deps = makeDeps();
     mockRunInputs(deps, { 230: 'בזק' });
     deps.heApi.getPage.mockResolvedValue({ title: 'ויקיפדיה:בוט/גרפי שווי שוק', missing: '' });
-    await main({ dryRun: true }, { getRemainingTimeInMillis: () => 1000 }, deps);
+    await main({ dryRun: true }, { getRemainingTimeInMillis: () => 200000 }, deps);
 
     expect(deps.heApi.create).not.toHaveBeenCalled();
 

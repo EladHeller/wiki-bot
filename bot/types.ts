@@ -80,6 +80,7 @@ export interface WikiApiConfig {
   userName: string;
   password: string;
   assertBot?: boolean;
+  timeoutMs?: number;
 }
 
 export type UserContribution = {

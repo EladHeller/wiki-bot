@@ -58,7 +58,7 @@ jest.unstable_mockModule('../wiki/wikiLogin', () => ({
 }));
 
 const {
-  addRunMarker, currentRun, runIdFromEvent, summaryRunId, withRun, withoutRunMarker,
+  addRunMarker, currentRun, markRunFailed, runIdFromEvent, summaryRunId, withRun, withoutRunMarker,
 } = await import('../runHistory/identity');
 const { default: trackWrite } = await import('../runHistory/trackWrite');
 const { default: trackRead } = await import('../runHistory/trackRead');
@@ -165,6 +165,20 @@ describe('wiki bot run history', () => {
       await expect(withRun('host/path', () => {})).rejects.toThrow('runId');
       await expect(withRun(123, () => {})).rejects.toThrow('runId');
       await expect(withRun('double__underscore', () => {})).rejects.toThrow('runId');
+    });
+
+    it('can mark a partial run as failed without discarding its result', async () => {
+      markRunFailed();
+
+      await expect(withRun(runId, () => {
+        markRunFailed();
+        return { failed: 1 };
+      })).resolves.toStrictEqual({ failed: 1 });
+      expect(JSON.parse(invocationSend.mock.calls.at(-1)?.[0].input.Item.invocation.S).status).toBe('failed');
+
+      await withRun('next-run', () => undefined);
+
+      expect(JSON.parse(invocationSend.mock.calls.at(-1)?.[0].input.Item.invocation.S).status).toBe('completed');
     });
 
     it('preserves section and summary text and recognizes only complete run markers', () => {

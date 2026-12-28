@@ -2,7 +2,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { getMarketValueById, MayaMarketValue } from '../API/mayaMarketValue';
 import shabathProtectorDecorator from '../decorators/shabathProtector';
-import { withRun } from '../runHistory/identity';
+import { runWithBotLogger } from '../decorators/botLoggerDecorator';
+import { markRunFailed } from '../runHistory/identity';
 import { contentFromPage } from '../utilities';
 import { logger } from '../utilities/logger';
 import BaseWikiApi from '../wiki/BaseWikiApi';
@@ -44,6 +45,9 @@ const UPDATE_SUMMARY = 'עדכון נתוני גרף שווי שוק';
 const TITLES_BATCH_SIZE = 50;
 const DEFAULT_APPLY_LIMIT = 50;
 const WRITE_TIME_RESERVE_MS = 90_000;
+const PLANNING_TIME_RESERVE_MS = 90_000;
+const HISTORY_TIME_RESERVE_MS = 45_000;
+const HTTP_TIMEOUT_MS = 15_000;
 
 // Flip both only after Commons approves the bot task and grants the bot flag:
 // https://commons.wikimedia.org/wiki/Commons:Bots/Requests/Sapper-bot
@@ -59,6 +63,7 @@ export type MarketCapChartsDeps = {
   sleepMs: (ms: number) => Promise<void>;
   today: string;
   remainingMs?: () => number;
+  readHistory?: (api: IWikiApi, checkTime: () => void) => Promise<Map<number, MarketCapPoint[]>>;
   guardWrites?: <T>(write: () => Promise<T>) => Promise<T | undefined>;
 };
 
@@ -93,7 +98,11 @@ export async function readCompanies(api: IWikiApi): Promise<Company[]> {
     .sort((a, b) => a.mayaId - b.mayaId);
 }
 
-export async function readSeedSeries(api: IWikiApi): Promise<Map<number, MarketCapPoint[]>> {
+export async function readSeedSeries(
+  api: IWikiApi,
+  checkTime: () => void = () => undefined,
+): Promise<Map<number, MarketCapPoint[]>> {
+  checkTime();
   const parsed: ParsedRevision[] = [];
   for await (const batch of api.getArticleRevisions(
     MARKET_CAP_DATA_TEMPLATE,
@@ -110,9 +119,29 @@ export async function readSeedSeries(api: IWikiApi): Promise<Map<number, MarketC
         parsed.push(revisionData);
       }
     });
+    checkTime();
   }
   return buildSeriesByCompany(parsed);
 }
+
+export function createSeedSeriesReader() {
+  let cache: { revision: number; series: Map<number, MarketCapPoint[]> } | undefined;
+  return async (api: IWikiApi, checkTime: () => void) => {
+    checkTime();
+    const [info] = await api.info([MARKET_CAP_DATA_TEMPLATE]);
+    const revision = info?.lastrevid;
+    if (cache && cache.revision === revision) {
+      return cache.series;
+    }
+    const series = await readSeedSeries(api, checkTime);
+    if (revision != null) {
+      cache = { revision, series };
+    }
+    return series;
+  };
+}
+
+const warmHistoryReader = createSeedSeriesReader();
 
 async function mayaPoint(
   deps: MarketCapChartsDeps,
@@ -132,16 +161,22 @@ type ExistingPages = {
 async function readExistingPages(
   commonsApi: IWikiApi,
   companies: CompanySeries[],
+  checkTime: () => void,
 ): Promise<ExistingPages> {
   const titles = companies.flatMap(({ mayaId }) => [dataPageTitle(mayaId), chartPageTitle(mayaId)]);
   const infos = [];
   for (let index = 0; index < titles.length; index += TITLES_BATCH_SIZE) {
+    checkTime();
     infos.push(...await commonsApi.info(titles.slice(index, index + TITLES_BATCH_SIZE)));
   }
   const byTitle = new Map(infos.map((info) => [info.title, info]));
   const existingTitles = infos.filter((info) => info.missing == null && info.title)
     .map((info) => info.title as string);
-  const contents = existingTitles.length ? await commonsApi.pagesContent(existingTitles) : {};
+  const contents: Record<string, string> = {};
+  for (let index = 0; index < existingTitles.length; index += TITLES_BATCH_SIZE) {
+    checkTime();
+    Object.assign(contents, await commonsApi.pagesContent(existingTitles.slice(index, index + TITLES_BATCH_SIZE)));
+  }
   // Null means confirmed missing; undefined means the page could not be read.
   const read = (title: string) => {
     const info = byTitle.get(title);
@@ -157,12 +192,12 @@ async function readExistingPages(
   };
 }
 
-function errorPlan(company: CompanySeries): CompanyPlan {
+function unavailablePlan(company: CompanySeries, action: 'error' | 'deferred'): CompanyPlan {
   return {
     company,
-    action: 'error',
-    tabAction: 'error',
-    chartAction: 'error',
+    action,
+    tabAction: action,
+    chartAction: action,
     fillPoints: [],
     currentPoint: null,
     newPoints: [],
@@ -180,7 +215,7 @@ async function planCompany(
   const chartContent = existing.chartContents.get(company.mayaId);
   if (existingPoints === undefined || chartContent === undefined) {
     logger.logError(`Cannot read Commons pages for Maya company ${company.mayaId}`);
-    return errorPlan(company);
+    return unavailablePlan(company, 'error');
   }
   let currentPoint: MarketCapPoint | null;
   let chartAction: PageAction;
@@ -194,11 +229,10 @@ async function planCompany(
     }
   } catch (error) {
     logger.logError(`Cannot plan market-cap charts for Maya company ${company.mayaId}: ${error}`);
-    return errorPlan(company);
+    return unavailablePlan(company, 'error');
   }
-  const fillPoints = existingPoints == null
-    ? company.points
-    : company.points.filter(([date]) => !existingPoints.some(([existingDate]) => existingDate === date));
+  const existingByDate = new Map(existingPoints ?? []);
+  const fillPoints = company.points.filter(([date]) => !existingByDate.has(date));
   const filled = fillMissingPoints(existingPoints ?? [], company.points);
   const mergedPoints = currentPoint ? mergePoints(filled, [currentPoint]) : filled;
   const tabChanged = existingPoints != null
@@ -209,7 +243,6 @@ async function planCompany(
   } else if (tabChanged) {
     tabAction = 'update';
   }
-  const existingByDate = new Map(existingPoints ?? []);
   const newPoints = mergedPoints.filter(
     ([date, value]) => existingByDate.get(date) !== value,
   );
@@ -234,19 +267,48 @@ async function planCompany(
   };
 }
 
+class DeadlineError extends Error {}
+
+function hasTime(deps: MarketCapChartsDeps, reserveMs: number) {
+  return (deps.remainingMs?.() ?? Infinity) > reserveMs;
+}
+
+function checkRemainingTime(deps: MarketCapChartsDeps, reserveMs: number) {
+  if (!hasTime(deps, reserveMs)) {
+    throw new DeadlineError('Not enough time remaining to complete the operation safely');
+  }
+}
+
 export async function planCompanies(
   deps: MarketCapChartsDeps,
   companies: CompanySeries[],
 ): Promise<CompanyPlan[]> {
-  const existing = await readExistingPages(deps.commonsApi, companies);
+  const checkTime = () => checkRemainingTime(deps, PLANNING_TIME_RESERVE_MS);
+  let existing: ExistingPages;
+  try {
+    existing = await readExistingPages(deps.commonsApi, companies, checkTime);
+  } catch (error) {
+    if (!(error instanceof DeadlineError)) throw error;
+    return companies.map((company) => unavailablePlan(company, 'deferred'));
+  }
   const plans: CompanyPlan[] = [];
   for (const company of companies) {
-    plans.push(await planCompany(deps, existing, company));
+    if (hasTime(deps, PLANNING_TIME_RESERVE_MS)) {
+      plans.push(await planCompany(deps, existing, company));
+    } else {
+      plans.push(unavailablePlan(company, 'deferred'));
+    }
   }
   return plans;
 }
 
-class DeadlineError extends Error {}
+function verifyEditResponse(response: unknown): boolean {
+  const edit = (response as { edit?: { result?: string; nochange?: unknown } } | undefined)?.edit;
+  if (edit?.result !== 'Success') {
+    throw new Error(`MediaWiki did not confirm the edit: ${edit?.result ?? 'missing result'}`);
+  }
+  return edit.nochange === undefined;
+}
 
 async function applyPlan(
   deps: MarketCapChartsDeps,
@@ -306,19 +368,14 @@ export async function applyPlans(
   let edits = 0;
   let attempts = 0;
   const outcomes: ApplyOutcome[] = [];
-  const checkTime = () => {
-    if ((deps.remainingMs?.() ?? Infinity) <= WRITE_TIME_RESERVE_MS) {
-      throw new DeadlineError();
-    }
-  };
+  const checkTime = () => checkRemainingTime(deps, WRITE_TIME_RESERVE_MS);
   const edit = async (write: () => Promise<unknown>) => {
     checkTime();
     if (attempts > 0) {
       await deps.sleepMs(EDIT_INTERVAL_MS);
     }
     attempts += 1;
-    const response = await write() as { edit?: { nochange?: unknown } } | undefined;
-    if (response?.edit?.nochange == null) {
+    if (verifyEditResponse(await write())) {
       edits += 1;
     }
   };
@@ -328,6 +385,8 @@ export async function applyPlans(
     let status: ApplyOutcome['status'] = 'completed';
     if (plan.action === 'error') {
       status = 'failed';
+    } else if (plan.action === 'deferred') {
+      status = 'deferred';
     } else {
       try {
         checkTime();
@@ -349,7 +408,7 @@ export async function applyPlans(
 const publishReport = shabathProtectorDecorator(async (api: IWikiApi, reportPage: string, report: string) => {
   const page = await api.getPage(reportPage);
   if (page.missing != null) {
-    await api.create(reportPage, REPORT_SUMMARY, report);
+    verifyEditResponse(await api.create(reportPage, REPORT_SUMMARY, report));
     return;
   }
   const { content, revid } = contentFromPage(page);
@@ -357,7 +416,7 @@ const publishReport = shabathProtectorDecorator(async (api: IWikiApi, reportPage
     throw new Error(`Missing revision for report page: ${reportPage}`);
   }
   if (content !== report) {
-    await api.edit(reportPage, REPORT_SUMMARY, report, revid);
+    verifyEditResponse(await api.edit(reportPage, REPORT_SUMMARY, report, revid));
   }
 });
 
@@ -396,9 +455,11 @@ export async function runMarketCapCharts(
       + 'See COMMONS_APPROVAL in bot/marketCapCharts/index.ts',
     );
   }
+  const checkHistoryTime = () => checkRemainingTime(deps, HISTORY_TIME_RESERVE_MS);
+  checkHistoryTime();
   const [companies, seriesByCompany] = await Promise.all([
     readCompanies(deps.heApi),
-    readSeedSeries(deps.heApi),
+    (deps.readHistory ?? readSeedSeries)(deps.heApi, checkHistoryTime),
   ]);
   const eligible = eligibleCompanies(companies, seriesByCompany, deps.today);
   const selectedCompanies = apply ? selectChunk(eligible, options) : eligible;
@@ -432,12 +493,14 @@ export async function runMarketCapCharts(
   };
 }
 
-export function createMarketCapChartsDeps(heApi: IWikiApi = WikiApi()): MarketCapChartsDeps {
+export function createMarketCapChartsDeps(heApi?: IWikiApi): MarketCapChartsDeps {
   return {
-    heApi,
+    heApi: heApi ?? WikiApi(BaseWikiApi({ timeoutMs: HTTP_TIMEOUT_MS })),
+    readHistory: heApi ? createSeedSeriesReader() : warmHistoryReader,
     commonsApi: WikiApi(BaseWikiApi({
       baseUrl: COMMONS_API_URL,
       assertBot: COMMONS_APPROVAL.assertBot,
+      timeoutMs: HTTP_TIMEOUT_MS,
     })),
     fetchMaya: getMarketValueById,
     sleepMs: async (ms) => { await sleep(ms); },
@@ -454,7 +517,7 @@ export async function main(
   if (options.apply && options.dryRun) {
     throw new Error('dryRun cannot be combined with apply; refusing to edit Commons');
   }
-  return withRun(runId, async () => {
+  return runWithBotLogger(async () => {
     const result = await runMarketCapCharts({
       ...deps, remainingMs: context ? () => context.getRemainingTimeInMillis() : deps.remainingMs,
     }, options);
@@ -470,20 +533,28 @@ export async function main(
     if (!options.dryRun) {
       await publishReport(deps.heApi, reportPage, result.report);
     }
+    const failed = options.apply
+      ? result.outcomes.filter(({ status }) => status === 'failed').length
+      : result.plans.filter(({ action }) => action === 'error').length;
+    const deferred = options.apply
+      ? result.outcomes.filter(({ status }) => status === 'deferred').length
+      : result.plans.filter(({ action }) => action === 'deferred').length;
+    if (failed || deferred) {
+      markRunFailed();
+    }
     return {
       eligible: result.eligible,
       planned: result.plans.length,
       edits: result.edits,
-      failed: options.apply
-        ? result.outcomes.filter(({ status }) => status === 'failed').length
-        : result.plans.filter(({ action }) => action === 'error').length,
-      deferred: result.outcomes.filter(({ status }) => status === 'deferred').length,
+      failed,
+      deferred,
       skippedForShabbat: result.skippedForShabbat,
       reportPage,
       report: result.report,
     };
   }, {
     botName: 'בוט גרפי שווי שוק',
-    remainingMs: context?.getRemainingTimeInMillis(),
-  });
+    wikiApi: deps.heApi,
+    publishLogs: !options.dryRun,
+  }, runId, context?.getRemainingTimeInMillis());
 }

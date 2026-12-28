@@ -260,7 +260,7 @@ export function parseTabularPoints(content: string): MarketCapPoint[] | null {
   }
 }
 
-export type PageAction = 'create' | 'update' | 'unchanged' | 'error';
+export type PageAction = 'create' | 'update' | 'unchanged' | 'error' | 'deferred';
 
 export type ApplyOutcome = {
   mayaId: number;
@@ -270,7 +270,7 @@ export type ApplyOutcome = {
 
 export type CompanyPlan = {
   company: CompanySeries;
-  action: 'create' | 'update' | 'unchanged' | 'skip-no-current-value' | 'error';
+  action: 'create' | 'update' | 'unchanged' | 'skip-no-current-value' | 'error' | 'deferred';
   tabAction: PageAction;
   chartAction: PageAction;
   fillPoints: MarketCapPoint[];
@@ -314,7 +314,7 @@ export function formatReport(
     '',
     `חברות זכאיות (ערך בוויקיפדיה ושנה ומעלה של היסטוריה): ${eligibleTotal}. `
       + `חברות שנכללו בדוח: ${plans.length}. ליצירה: ${count('create')}, לעדכון: ${count('update')}, `
-      + `ללא שינוי: ${count('unchanged')}, בלי ערך נוכחי ממאי"ה: ${count('skip-no-current-value')}, שגיאות תכנון: ${count('error')}.`,
+      + `ללא שינוי: ${count('unchanged')}, בלי ערך נוכחי ממאי"ה: ${count('skip-no-current-value')}, שגיאות תכנון: ${count('error')}, נדחו עקב מגבלת זמן: ${count('deferred')}.`,
     '',
     '{| class="wikitable sortable"',
     `! מזהה מאי"ה !! ערך !! תכנון נתונים !! תכנון גרף !! נקודות חדשות !! סך נקודות !! מתאריך !! עד תאריך${applied ? ' !! מצב ביצוע !! עריכות שבוצעו' : ''}`,

@@ -28,6 +28,7 @@ describe('getMarketValueById', () => {
     });
     expect(get).toHaveBeenCalledWith('https://maya.tase.co.il/api/v1/companies/604/details', {
       headers: { Accept: 'application/json', 'Accept-Language': 'he' },
+      timeout: 15_000,
     });
   });
 

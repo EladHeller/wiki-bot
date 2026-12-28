@@ -57,6 +57,7 @@ export default function BaseWikiApi(apiConfig: Partial<WikiApiConfig>): IBaseWik
   const jar = new CookieJar();
   const client = wrapper(axios.create({
     jar,
+    timeout: apiConfig.timeoutMs,
     headers: {
       'User-Agent': getUserAgent(),
     },
