@@ -126,3 +126,58 @@ describe('baseWikiApi maxlag', () => {
     expect(clientMock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('baseWikiApi maxlag delay budget', () => {
+  beforeEach(() => {
+    jest.resetAllMocks();
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('fails visibly instead of sleeping beyond the budget on excessive Retry-After', async () => {
+    clientMock.mockResolvedValue({
+      data: { error: { code: 'maxlag', info: 'Waiting' } },
+      headers: { 'retry-after': '3600' },
+    });
+    const api = BaseWikiApi(config);
+
+    await expect(api.request('?action=edit&format=json', 'post', new URLSearchParams({ title: 'Page' })))
+      .rejects.toThrow('Failed to perform action');
+    expect(clientMock).toHaveBeenCalledTimes(1);
+    expect(logErrorMock).toHaveBeenCalledWith(expect.stringContaining('maxlag delay budget exceeded'));
+  });
+
+  it('caps cumulative delay across retries', async () => {
+    clientMock.mockResolvedValue({
+      data: { error: { code: 'maxlag', info: 'Waiting' } },
+      headers: { 'retry-after': '25' },
+    });
+    const api = BaseWikiApi(config);
+    const promise = api.request('?action=edit&format=json', 'post', new URLSearchParams({ title: 'Page' }));
+    promise.catch(() => undefined);
+    await jest.advanceTimersByTimeAsync(50_000);
+
+    await expect(promise).rejects.toThrow('Failed to perform action');
+    expect(clientMock).toHaveBeenCalledTimes(3);
+    expect(logErrorMock).toHaveBeenCalledWith(expect.stringContaining('maxlag delay budget exceeded'));
+  });
+
+  it('fails visibly on excessive Retry-After thrown by the HTTP client', async () => {
+    const error: any = new Error('Request failed with status code 503');
+    error.response = {
+      status: 503,
+      headers: { 'retry-after': '3600' },
+      data: { error: { code: 'maxlag' } },
+    };
+    clientMock.mockRejectedValue(error);
+    const api = BaseWikiApi(config);
+
+    await expect(api.request('?action=edit&format=json', 'post', new URLSearchParams({ title: 'Page' })))
+      .rejects.toThrow('Failed to perform action');
+    expect(clientMock).toHaveBeenCalledTimes(1);
+    expect(logErrorMock).toHaveBeenCalledWith(expect.stringContaining('maxlag delay budget exceeded'));
+  });
+});

@@ -67,7 +67,7 @@ export function mayaValueToBillions(marketValue: number | null): number | null {
   if (marketValue == null || !Number.isFinite(marketValue) || marketValue <= 0) {
     return null;
   }
-  return roundBillions(marketValue / 1e9);
+  return roundBillions(marketValue / 1e6);
 }
 
 export function correctionDateToIsoDate(correctionDate: string): string | null {
@@ -162,14 +162,17 @@ export function mergePoints(
   return [...byDate.entries()].sort(([a], [b]) => a.localeCompare(b));
 }
 
-export function recentPoints(points: MarketCapPoint[], sinceIsoDate: string): MarketCapPoint[] {
-  return points.filter(([date]) => date >= sinceIsoDate);
-}
-
-export function daysBefore(isoDate: string, days: number): string {
-  const date = new Date(`${isoDate}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() - days);
-  return date.toISOString().slice(0, 10);
+export function fillMissingPoints(
+  existing: MarketCapPoint[],
+  additions: MarketCapPoint[],
+): MarketCapPoint[] {
+  const byDate = new Map(existing);
+  additions.forEach(([date, value]) => {
+    if (!byDate.has(date)) {
+      byDate.set(date, value);
+    }
+  });
+  return [...byDate.entries()].sort(([a], [b]) => a.localeCompare(b));
 }
 
 export function dataPageTitle(mayaId: number): string {
@@ -257,32 +260,45 @@ export function parseTabularPoints(content: string): MarketCapPoint[] | null {
   }
 }
 
+export type PageAction = 'create' | 'update' | 'unchanged';
+
 export type CompanyPlan = {
   company: CompanySeries;
   action: 'create' | 'update' | 'unchanged' | 'skip-no-current-value';
+  tabAction: PageAction;
+  chartAction: PageAction;
+  fillPoints: MarketCapPoint[];
+  currentPoint: MarketCapPoint | null;
   newPoints: MarketCapPoint[];
+  mergedPoints: MarketCapPoint[];
   totalPoints: number;
 };
 
-export function formatReport(plans: CompanyPlan[], date: string, applied: boolean): string {
+export function formatReport(
+  plans: CompanyPlan[],
+  date: string,
+  applied: boolean,
+  eligibleTotal = plans.length,
+): string {
   const count = (action: CompanyPlan['action']) => plans.filter((plan) => plan.action === action).length;
   const lines = plans.map((plan) => {
     const { company } = plan;
-    const first = company.points[0]?.[0] ?? '-';
-    const last = company.points.at(-1)?.[0] ?? '-';
-    return `| ${company.mayaId} || [[${company.articleTitle}]] || ${plan.action} `
-      + `|| ${plan.newPoints.length} || ${plan.totalPoints} || ${first} || ${last}`;
+    const first = plan.mergedPoints[0][0];
+    const last = plan.mergedPoints[plan.mergedPoints.length - 1][0];
+    return `| ${company.mayaId} || [[${company.articleTitle}]] || ${plan.tabAction} `
+      + `|| ${plan.chartAction} || ${plan.newPoints.length} || ${plan.totalPoints} `
+      + `|| ${first} || ${last}`;
   });
   return [
     '{{לא לארכוב}}',
     `דוח ${applied ? 'ריצת' : 'תכנון'} גרפי שווי שוק, ${date}.`,
     '',
-    `חברות זכאיות (ערך בוויקיפדיה ושנה ומעלה של היסטוריה): ${plans.length}. `
+    `חברות זכאיות (ערך בוויקיפדיה ושנה ומעלה של היסטוריה): ${eligibleTotal}. `
       + `ליצירה: ${count('create')}, לעדכון: ${count('update')}, `
       + `ללא שינוי: ${count('unchanged')}, בלי ערך נוכחי ממאי"ה: ${count('skip-no-current-value')}.`,
     '',
     '{| class="wikitable sortable"',
-    '! מזהה מאי"ה !! ערך !! פעולה !! נקודות חדשות !! סך נקודות !! מתאריך !! עד תאריך',
+    '! מזהה מאי"ה !! ערך !! נתונים !! גרף !! נקודות חדשות !! סך נקודות !! מתאריך !! עד תאריך',
     '|-',
     ...lines.flatMap((line) => [line, '|-']),
     '|}',

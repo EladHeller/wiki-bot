@@ -1,5 +1,5 @@
 import {
-  beforeEach, describe, expect, it, jest,
+  afterEach, beforeEach, describe, expect, it, jest,
 } from '@jest/globals';
 import {
   buildChartDefinition,
@@ -7,9 +7,11 @@ import {
   buildTabularData,
   chartPageTitle,
   Company,
+  CompanySeries,
   correctionDateToIsoDate,
   dataPageTitle,
   eligibleCompanies,
+  fillMissingPoints,
   formatReport,
   hasYearOfHistory,
   mayaValueToBillions,
@@ -19,12 +21,35 @@ import {
   parsePrettyMarketValue,
   parseTabularPoints,
 } from '../marketCapCharts/core';
-import {
-  MarketCapChartsDeps,
-  planCompanies,
-  runMarketCapCharts,
-} from '../marketCapCharts';
 import WikiApiMock from '../../testConfig/mocks/wikiApi.mock';
+
+const wikiApiFactoryMock: any = jest.fn(() => WikiApiMock());
+const baseWikiApiMock: any = jest.fn(() => ({}));
+const getMarketValueByIdMock: any = jest.fn();
+
+jest.unstable_mockModule('../API/mayaMarketValue', () => ({
+  getMarketValueById: getMarketValueByIdMock,
+}));
+jest.unstable_mockModule('../decorators/shabathProtector', () => ({
+  default: (cb: any) => cb,
+}));
+jest.unstable_mockModule('../runHistory/identity', () => ({
+  withRun: async (_runId: string, fn: any) => fn(),
+}));
+jest.unstable_mockModule('../wiki/BaseWikiApi', () => ({ default: baseWikiApiMock }));
+jest.unstable_mockModule('../wiki/WikiApi', () => ({ default: wikiApiFactoryMock }));
+
+const {
+  applyPlans,
+  COMMONS_APPROVAL,
+  createMarketCapChartsDeps,
+  main,
+  planCompanies,
+  readCompanies,
+  readSeedSeries,
+  runMarketCapCharts,
+  selectChunk,
+} = await import('../marketCapCharts');
 
 const bezeq: Company = {
   mayaId: 230,
@@ -33,12 +58,97 @@ const bezeq: Company = {
   wikidataId: 'Q123456',
 };
 const young: Company = { mayaId: 2443, articleTitle: 'י.ד. ברזאני', companyName: 'י.ד. ברזאני בע"מ' };
+const company: CompanySeries = {
+  ...bezeq,
+  points: [['2024-02-29', 13.3], ['2026-12-25', 20.3]],
+};
+
+function makeDeps(overrides: Record<string, any> = {}) {
+  return {
+    heApi: WikiApiMock(),
+    commonsApi: WikiApiMock(),
+    fetchMaya: jest.fn(async (mayaId: number) => ({
+      id: mayaId,
+      marketValue: 20_400_000,
+      correctionDate: '2026-12-28T00:00:00.000Z',
+    })),
+    sleepMs: jest.fn(async () => undefined),
+    today: '2026-12-28',
+    ...overrides,
+  } as any;
+}
+
+function existingBoth(deps: any, tabPoints = company.points, chart = buildChartDefinition(bezeq)) {
+  deps.commonsApi.info.mockResolvedValue([
+    { title: dataPageTitle(230), lastrevid: 1 },
+    { title: chartPageTitle(230), lastrevid: 2 },
+  ]);
+  deps.commonsApi.pagesContent.mockResolvedValue({
+    [dataPageTitle(230)]: buildTabularData(bezeq, tabPoints),
+    [chartPageTitle(230)]: chart,
+  });
+}
+
+function templateContent(data: Record<string, string>) {
+  return `{{#switch: {{{ID}}}\n${Object.entries(data).map(([k, v]) => `|${k}=${v}`).join('\n')}\n}}`;
+}
+
+function mockRunInputs(deps: any, companiesData: Record<string, string>) {
+  const contents: Record<string, string> = {
+    'תבנית:חברות מאיה/נתונים': templateContent(companiesData),
+    'תבנית:חברות מאיה/שם מלא/נתונים': templateContent({}),
+    'תבנית:חברות מאיה/ויקינתונים/נתונים': templateContent({}),
+  };
+  deps.heApi.articleContent.mockImplementation(async (title: string) => ({
+    content: contents[title], revid: 1,
+  }));
+  deps.heApi.getArticleRevisions.mockImplementation(async function* revisions() {
+    yield [{
+      slots: {
+        main: {
+          '*': templateContent({
+            timestamp: '29 בפברואר 2024',
+            ...Object.fromEntries(Object.keys(companiesData)
+              .filter((key) => /^\d+$/.test(key))
+              .map((key) => [key, '10 [[מיליארד]] [[שקל חדש|ש"ח]]'])),
+          }),
+        },
+      },
+    }];
+  });
+  deps.commonsApi.info.mockImplementation(async (titles: string[]) => titles.map((title) => ({ title, missing: '' })));
+}
+
+function statefulCommons(deps: any, state: Map<string, string>, chartFailures = 0) {
+  let failuresLeft = chartFailures;
+  deps.commonsApi.info.mockImplementation(async (titles: string[]) => titles.map((title) => (
+    state.has(title) ? { title, lastrevid: 1 } : { title, missing: '' }
+  )));
+  deps.commonsApi.pagesContent.mockImplementation(async (titles: string[]) => Object.fromEntries(
+    titles.map((title) => [title, state.get(title)]),
+  ));
+  deps.commonsApi.create.mockImplementation(async (title: string, _s: string, content: string) => {
+    if (title.endsWith('.chart') && failuresLeft > 0) {
+      failuresLeft -= 1;
+      throw new Error('chart failed');
+    }
+    state.set(title, content);
+  });
+}
+
+function pageWithContent(title: string, content: string) {
+  return {
+    title,
+    revisions: [{ revid: 7, slots: { main: { '*': content } } }],
+  };
+}
 
 describe('market cap charts core', () => {
   it('parses Hebrew value dates with and without the ב prefix', () => {
     expect(parseHebrewValueDate('25 בדצמבר 2026')).toBe('2026-12-25');
     expect(parseHebrewValueDate('1 במרץ 2024')).toBe('2024-03-01');
     expect(parseHebrewValueDate('29 בפברואר 2024')).toBe('2024-02-29');
+    expect(parseHebrewValueDate('25 בחודש 2026')).toBeNull();
     expect(parseHebrewValueDate('לא תאריך')).toBeNull();
   });
 
@@ -48,25 +158,18 @@ describe('market cap charts core', () => {
       parsePrettyMarketValue('471 [[מיליון]] [[שקל חדש|ש"ח]]'),
       parsePrettyMarketValue('900 [[1000 (מספר)|אלף]] [[שקל חדש|ש"ח]]'),
       parsePrettyMarketValue('1,234 [[מיליארד]] [[שקל חדש|ש"ח]]'),
-      parsePrettyMarketValue('0 [[שקל חדש|ש"ח]]'),
+      parsePrettyMarketValue('2 [[טריליון]] [[שקל חדש|ש"ח]]'),
+      parsePrettyMarketValue('0 [[מיליארד]] [[שקל חדש|ש"ח]]'),
       parsePrettyMarketValue(''),
-    ]).toStrictEqual([20.3, 0.471, 0.0009, 1234, null, null]);
+    ]).toStrictEqual([20.3, 0.471, 0.0009, 1234, 2000, null, null]);
   });
 
-  it('keeps the earliest revision value per value date', () => {
+  it('keeps the earliest revision value per global value date', () => {
     const revisions = [
+      parseDataTemplateData({ timestamp: '8 בינואר 2026', 230: '20.1 [[מיליארד]] [[שקל חדש|ש"ח]]' }),
+      parseDataTemplateData({ timestamp: '8 בינואר 2026', 230: '20.2 [[מיליארד]] [[שקל חדש|ש"ח]]' }),
       parseDataTemplateData({
-        timestamp: '8 בינואר 2026',
-        230: '20.1 [[מיליארד]] [[שקל חדש|ש"ח]]',
-      }),
-      parseDataTemplateData({
-        timestamp: '8 בינואר 2026',
-        230: '20.2 [[מיליארד]] [[שקל חדש|ש"ח]]',
-      }),
-      parseDataTemplateData({
-        timestamp: '7 בינואר 2026',
-        230: '20.2 [[מיליארד]] [[שקל חדש|ש"ח]]',
-        '#default': '',
+        timestamp: '7 בינואר 2026', 230: '20.2 [[מיליארד]] [[שקל חדש|ש"ח]]', '#default': '',
       }),
     ].filter((revision) => revision != null);
 
@@ -76,7 +179,7 @@ describe('market cap charts core', () => {
     ]);
   });
 
-  it('prefers the per-company date over the global timestamp', () => {
+  it('prefers the per-company date and latest dated revision', () => {
     const revisions = [
       parseDataTemplateData({
         timestamp: '8 בינואר 2026',
@@ -85,24 +188,6 @@ describe('market cap charts core', () => {
         155: '1.2 [[מיליארד]] [[שקל חדש|ש"ח]]',
       }),
       parseDataTemplateData({
-        230: '20.2 [[מיליארד]] [[שקל חדש|ש"ח]]',
-        '230/date': '8 בינואר 2026',
-      }),
-    ].filter((revision) => revision != null);
-
-    expect(buildSeriesByCompany(revisions).get(230)).toStrictEqual([
-      ['2026-01-08', 20.2],
-      ['2026-01-09', 20.4],
-    ]);
-    expect(buildSeriesByCompany(revisions).get(155)).toStrictEqual([
-      ['2026-01-08', 1.2],
-    ]);
-  });
-
-  it('keeps the latest revision value for a per-company date', () => {
-    const revisions = [
-      parseDataTemplateData({
-        timestamp: '8 בינואר 2026',
         230: '20.3 [[מיליארד]] [[שקל חדש|ש"ח]]',
         '230/date': '8 בינואר 2026',
       }),
@@ -111,12 +196,19 @@ describe('market cap charts core', () => {
         230: '20.2 [[מיליארד]] [[שקל חדש|ש"ח]]',
         '230/date': '8 בינואר 2026',
       }),
+      parseDataTemplateData({
+        timestamp: '8 בינואר 2026',
+        230: '99 [[מיליארד]] [[שקל חדש|ש"ח]]',
+      }),
     ].filter((revision) => revision != null);
 
     expect(buildSeriesByCompany(revisions).get(230)).toStrictEqual([
       ['2026-01-08', 20.3],
+      ['2026-01-09', 20.4],
     ]);
+    expect(buildSeriesByCompany(revisions).get(155)).toStrictEqual([['2026-01-08', 1.2]]);
     expect(parseDataTemplateData({ 230: '20.3 [[מיליארד]] [[שקל חדש|ש"ח]]' })).toBeNull();
+    expect(parseDataTemplateData({ timestamp: '8 בינואר 2026', 230: 'junk' })).toBeNull();
   });
 
   it('requires at least one year of history', () => {
@@ -131,17 +223,23 @@ describe('market cap charts core', () => {
 
     expect(eligibleCompanies([young, bezeq], series, '2026-12-27').map((c) => c.mayaId))
       .toStrictEqual([230]);
+    expect(eligibleCompanies([young], new Map(), '2026-12-27')).toStrictEqual([]);
   });
 
-  it('converts Maya values and correction dates', () => {
-    expect(mayaValueToBillions(20_345_678_901)).toBe(20.345679);
-    expect(mayaValueToBillions(null)).toBeNull();
-    expect(mayaValueToBillions(0)).toBeNull();
-    expect(correctionDateToIsoDate('2026-12-25T00:00:00.000Z')).toBe('2026-12-25');
-    expect(correctionDateToIsoDate('junk')).toBeNull();
+  it('converts Maya thousands of ILS to billions', () => {
+    expect([
+      mayaValueToBillions(108_205_961),
+      mayaValueToBillions(20_345_679),
+      mayaValueToBillions(null),
+      mayaValueToBillions(0),
+      mayaValueToBillions(-1),
+      mayaValueToBillions(Number.NaN),
+      correctionDateToIsoDate('2026-12-25T00:00:00.000Z'),
+      correctionDateToIsoDate('junk'),
+    ]).toStrictEqual([108.205961, 20.345679, null, null, null, null, '2026-12-25', null]);
   });
 
-  it('builds descriptive production page names and definitions', () => {
+  it('builds page names, tabular data and chart definitions', () => {
     expect([dataPageTitle(230), chartPageTitle(230)]).toStrictEqual([
       'Data:Market capitalization/TASE/230.tab',
       'Data:Market capitalization/TASE/230.chart',
@@ -149,109 +247,490 @@ describe('market cap charts core', () => {
 
     const tab = JSON.parse(buildTabularData(bezeq, [['2024-02-29', 13.3]]));
 
-    expect(tab.license).toBe('CC0-1.0');
-    expect(tab.sources).toContain('maya.tase.co.il/company/230');
-    expect(tab.description.en).toContain('Maya ID 230, Wikidata Q123456');
-    expect(tab.data).toStrictEqual([['2024-02-29', 13.3]]);
-  });
+    expect([tab.license, tab.sources, tab.description.en]).toStrictEqual([
+      'CC0-1.0',
+      expect.stringContaining('maya.tase.co.il/company/230'),
+      expect.stringContaining('Maya ID 230, Wikidata Q123456'),
+    ]);
 
-  it('builds a chart definition pointing at the data page', () => {
+    const tabNoQid = JSON.parse(buildTabularData(young, [['2026-11-13', 0.5]]));
+
+    expect(tabNoQid.description.en).not.toContain('Wikidata');
+
     const chart = JSON.parse(buildChartDefinition(bezeq));
 
-    expect(chart.source).toBe('Market capitalization/TASE/230.tab');
-    expect(chart.title.he).toBe('שווי השוק של בזק');
+    expect([chart.source, chart.title.he])
+      .toStrictEqual(['Market capitalization/TASE/230.tab', 'שווי השוק של בזק']);
     expect(() => buildTabularData(bezeq, [])).toThrow('No market-cap points');
   });
 
-  it('merges points by date and parses existing tabular data', () => {
+  it('merges, fills missing points and parses tabular data', () => {
     expect(mergePoints(
       [['2026-12-24', 20.8], ['2026-12-25', 20.3]],
       [['2026-12-25', 20.35], ['2026-12-28', 20.4]],
-    )).toStrictEqual([
-      ['2026-12-24', 20.8],
-      ['2026-12-25', 20.35],
-      ['2026-12-28', 20.4],
-    ]);
+    )).toStrictEqual([['2026-12-24', 20.8], ['2026-12-25', 20.35], ['2026-12-28', 20.4]]);
+    expect(fillMissingPoints(
+      [['2026-12-25', 20.345679]],
+      [['2026-12-01', 19.1], ['2026-12-25', 20.3]],
+    )).toStrictEqual([['2026-12-01', 19.1], ['2026-12-25', 20.345679]]);
     expect(parseTabularPoints('{"data":[["2026-12-25",20.3]]}'))
       .toStrictEqual([['2026-12-25', 20.3]]);
-    expect(parseTabularPoints('not json')).toBeNull();
-    expect(parseTabularPoints('{"data":[["2026-12-25","x"]]}')).toBeNull();
+    expect([
+      parseTabularPoints('not json'),
+      parseTabularPoints('{}'),
+      parseTabularPoints('{"data":[["2026-12-25","x"]]}'),
+      parseTabularPoints('{"data":[[1,20.3]]}'),
+    ]).toStrictEqual([null, null, null, null]);
+  });
+
+  it('formats reports for planning and applied runs', () => {
+    const plan = {
+      company,
+      action: 'create' as const,
+      tabAction: 'create' as const,
+      chartAction: 'create' as const,
+      fillPoints: company.points,
+      currentPoint: null,
+      newPoints: company.points,
+      mergedPoints: company.points,
+      totalPoints: 2,
+    };
+
+    expect(formatReport([plan], '2026-12-28', false)).toContain('ליצירה: 1');
+
+    const applied = formatReport([plan], '2026-12-28', true, 284);
+
+    expect(applied).toContain('דוח ריצת');
+    expect(applied).toContain('חברות זכאיות (ערך בוויקיפדיה ושנה ומעלה של היסטוריה): 284');
+    expect(applied).toContain('[[בזק]]');
   });
 });
 
 describe('market cap charts planning', () => {
-  const heApi = WikiApiMock();
-  const commonsApi = WikiApiMock();
-  const deps: MarketCapChartsDeps = {
-    heApi,
-    commonsApi,
-    fetchMaya: jest.fn(async (mayaId: number) => ({
-      id: mayaId,
-      marketValue: 20_400_000_000,
-      correctionDate: '2026-12-28T00:00:00.000Z',
-    })),
-    sleepMs: jest.fn(async () => undefined),
-    today: '2026-12-28',
-  };
-  const company = {
-    ...bezeq,
-    points: [['2024-02-29', 13.3], ['2026-12-25', 20.3]] as [string, number][],
-  };
-
   beforeEach(() => {
     jest.clearAllMocks();
+    COMMONS_APPROVAL.approved = false;
+  });
+
+  afterEach(() => {
+    COMMONS_APPROVAL.approved = false;
   });
 
   it('plans creation when the Commons pages are missing', async () => {
-    commonsApi.info.mockResolvedValue([
+    const deps = makeDeps();
+    deps.commonsApi.info.mockResolvedValue([
       { title: dataPageTitle(230), missing: '' },
       { title: chartPageTitle(230), missing: '' },
     ]);
     const [plan] = await planCompanies(deps, [company]);
 
     expect(plan.action).toBe('create');
-    expect(plan.newPoints).toStrictEqual([
+    expect(plan.tabAction).toBe('create');
+    expect(plan.chartAction).toBe('create');
+    expect(plan.mergedPoints).toStrictEqual([
       ['2024-02-29', 13.3],
       ['2026-12-25', 20.3],
       ['2026-12-28', 20.4],
     ]);
-    expect(commonsApi.create).not.toHaveBeenCalled();
-    expect(commonsApi.edit).not.toHaveBeenCalled();
+    expect(deps.commonsApi.create).not.toHaveBeenCalled();
   });
 
-  it('plans an update only when a new point arrives', async () => {
-    commonsApi.info.mockResolvedValue([
+  it('batches info titles by 50 for more than 25 companies', async () => {
+    const deps = makeDeps();
+    const companies = Array.from({ length: 30 }, (_, i) => ({
+      ...bezeq, mayaId: 1000 + i, points: company.points,
+    }));
+    deps.commonsApi.info.mockImplementation(async (titles: string[]) => titles.map((title) => ({ title, missing: '' })));
+    await planCompanies(deps, companies);
+
+    expect(deps.commonsApi.info.mock.calls.map(([titles]: any) => titles.length))
+      .toStrictEqual([50, 10]);
+  });
+
+  it('fills gaps without overwriting raw points and current raw wins', async () => {
+    const deps = makeDeps();
+    const history: CompanySeries = {
+      ...bezeq,
+      points: [
+        ['2024-02-29', 13.3],
+        ['2026-11-01', 19.1],
+        ['2026-12-25', 20.3],
+        ['2026-12-28', 20.3],
+      ],
+    };
+    existingBoth(deps, [['2024-02-29', 13.3], ['2026-12-25', 20.345679]]);
+    const [plan] = await planCompanies(deps, [history]);
+
+    expect(plan.tabAction).toBe('update');
+    expect(plan.mergedPoints).toStrictEqual([
+      ['2024-02-29', 13.3],
+      ['2026-11-01', 19.1],
+      ['2026-12-25', 20.345679],
+      ['2026-12-28', 20.4],
+    ]);
+    expect(plan.newPoints).toStrictEqual([['2026-11-01', 19.1], ['2026-12-28', 20.4]]);
+  });
+
+  it('plans chart creation and stale-chart update independently of the tab', async () => {
+    const deps = makeDeps();
+    deps.fetchMaya.mockResolvedValue({ id: 230, marketValue: null, correctionDate: 'junk' });
+    deps.commonsApi.info.mockResolvedValue([
+      { title: dataPageTitle(230), lastrevid: 1 },
+      { title: chartPageTitle(230), missing: '' },
+    ]);
+    deps.commonsApi.pagesContent.mockResolvedValue({
+      [dataPageTitle(230)]: buildTabularData(bezeq, company.points),
+    });
+    const [missingChart] = await planCompanies(deps, [company]);
+
+    expect([missingChart.tabAction, missingChart.chartAction, missingChart.action])
+      .toStrictEqual(['unchanged', 'create', 'create']);
+
+    existingBoth(deps, company.points, '{"stale":true}');
+    const [staleChart] = await planCompanies(deps, [company]);
+
+    expect([staleChart.tabAction, staleChart.chartAction, staleChart.action])
+      .toStrictEqual(['unchanged', 'update', 'update']);
+  });
+
+  it('plans unchanged and skip-no-current-value', async () => {
+    const deps = makeDeps();
+    existingBoth(deps, [...company.points, ['2026-12-28', 20.4]]);
+    const [unchanged] = await planCompanies(deps, [company]);
+
+    expect(unchanged.action).toBe('unchanged');
+
+    deps.fetchMaya.mockResolvedValue({ id: 230, marketValue: 0, correctionDate: '2026-12-28' });
+    existingBoth(deps);
+    const [skip] = await planCompanies(deps, [company]);
+
+    expect(skip.action).toBe('skip-no-current-value');
+    expect(skip.currentPoint).toBeNull();
+  });
+
+  it('treats existing titles without returned content as missing data', async () => {
+    const deps = makeDeps();
+    deps.commonsApi.info.mockResolvedValue([
       { title: dataPageTitle(230), lastrevid: 1 },
       { title: chartPageTitle(230), lastrevid: 2 },
     ]);
-    commonsApi.pagesContent.mockResolvedValue({
-      [dataPageTitle(230)]: buildTabularData(bezeq, company.points),
+    deps.commonsApi.pagesContent.mockResolvedValue({});
+    const [plan] = await planCompanies(deps, [company]);
+
+    expect(plan.tabAction).toBe('create');
+    expect(plan.chartAction).toBe('update');
+  });
+
+  it('treats unparseable existing tab content as creation', async () => {
+    const deps = makeDeps();
+    deps.commonsApi.info.mockResolvedValue([
+      { title: dataPageTitle(230), lastrevid: 1 },
+      { title: chartPageTitle(230), lastrevid: 2 },
+    ]);
+    deps.commonsApi.pagesContent.mockResolvedValue({
+      [dataPageTitle(230)]: 'not json',
       [chartPageTitle(230)]: buildChartDefinition(bezeq),
     });
     const [plan] = await planCompanies(deps, [company]);
 
-    expect(plan.action).toBe('update');
-    expect(plan.newPoints).toContainEqual(['2026-12-28', 20.4]);
-    expect(plan.totalPoints).toBe(3);
+    expect(plan.tabAction).toBe('create');
+    expect(plan.chartAction).toBe('unchanged');
+  });
+});
+
+describe('market cap charts applying', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    COMMONS_APPROVAL.approved = false;
   });
 
-  it('refuses to apply before Commons approval', async () => {
-    await expect(runMarketCapCharts(deps, { apply: true }))
-      .rejects.toThrow('not approved yet');
-    expect(commonsApi.create).not.toHaveBeenCalled();
-    expect(commonsApi.edit).not.toHaveBeenCalled();
+  afterEach(() => {
+    COMMONS_APPROVAL.approved = false;
   });
 
-  it('formats a Hebrew report with action counts', () => {
-    const report = formatReport([{
-      company,
-      action: 'create',
-      newPoints: company.points,
-      totalPoints: 2,
-    }], '2026-12-28', false);
+  async function planned(deps: any, setup: (d: any) => void) {
+    setup(deps);
+    return planCompanies(deps, [company]);
+  }
 
-    expect(report).toContain('חברות זכאיות');
-    expect(report).toContain('[[בזק]]');
-    expect(report).toContain('ליצירה: 1');
+  it('creates both pages with edit spacing, then replans unchanged', async () => {
+    const deps = makeDeps();
+    const state = new Map<string, string>();
+    statefulCommons(deps, state);
+    const [plan] = await planCompanies(deps, [company]);
+
+    await expect(applyPlans(deps, [plan])).resolves.toBe(2);
+    expect(deps.sleepMs).toHaveBeenCalledWith(5000);
+
+    const [second] = await planCompanies(deps, [company]);
+
+    expect(second.action).toBe('unchanged');
+    await expect(applyPlans(deps, [second])).resolves.toBe(0);
+  });
+
+  it('retries chart creation after partial creation', async () => {
+    const deps = makeDeps();
+    const state = new Map<string, string>();
+    statefulCommons(deps, state, 1);
+    const [plan] = await planCompanies(deps, [company]);
+
+    await expect(applyPlans(deps, [plan])).rejects.toThrow('chart failed');
+    expect(state.has(dataPageTitle(230))).toBe(true);
+
+    const [retry] = await planCompanies(deps, [company]);
+
+    expect([retry.tabAction, retry.chartAction]).toStrictEqual(['unchanged', 'create']);
+    await expect(applyPlans(deps, [retry])).resolves.toBe(1);
+    expect(state.has(chartPageTitle(230))).toBe(true);
+  });
+
+  it('updates tab and stale chart, preserving raw points at apply time', async () => {
+    const deps = makeDeps();
+    const plans = await planned(deps, (d) => existingBoth(
+      d,
+      [['2024-02-29', 13.3], ['2026-12-25', 20.345679]],
+      '{"stale":true}',
+    ));
+    const pages = new Map([
+      [dataPageTitle(230), buildTabularData(bezeq, [['2024-02-29', 13.3], ['2026-12-25', 20.345679]])],
+      [chartPageTitle(230), '{"stale":true}'],
+    ]);
+    deps.commonsApi.getPage.mockImplementation(
+      async (title: string) => pageWithContent(title, pages.get(title) as string),
+    );
+
+    await expect(applyPlans(deps, plans)).resolves.toBe(2);
+
+    const tabEdit = deps.commonsApi.edit.mock.calls.find(([title]: any) => title.endsWith('.tab'));
+
+    expect(JSON.parse(tabEdit[2]).data).toContainEqual(['2026-12-25', 20.345679]);
+    expect(JSON.parse(tabEdit[2]).data).toContainEqual(['2026-12-28', 20.4]);
+  });
+
+  it('updates a tab from fill points when there is no current Maya point', async () => {
+    const deps = makeDeps();
+    deps.fetchMaya.mockResolvedValue({ id: 230, marketValue: null, correctionDate: 'junk' });
+    const history = { ...company, points: [...company.points, ['2026-11-01', 19.1]] as [string, number][] };
+    existingBoth(deps);
+    const plans = await planCompanies(deps, [history]);
+    deps.commonsApi.getPage.mockResolvedValue({
+      title: dataPageTitle(230),
+      revisions: [{ revid: 7, slots: { main: { '*': buildTabularData(bezeq, company.points) } } }],
+    });
+
+    await expect(applyPlans(deps, plans)).resolves.toBe(1);
+    expect(JSON.parse(deps.commonsApi.edit.mock.calls[0][2]).data)
+      .toContainEqual(['2026-11-01', 19.1]);
+  });
+
+  it('throws when tab or chart revision is missing at apply time', async () => {
+    const deps = makeDeps();
+    const tabPlans = await planned(deps, (d) => existingBoth(d));
+    deps.commonsApi.getPage.mockResolvedValue({ title: dataPageTitle(230), missing: '' });
+
+    await expect(applyPlans(deps, tabPlans)).rejects.toThrow('missing revision or data');
+
+    const chartDeps = makeDeps();
+    chartDeps.fetchMaya.mockResolvedValue({ id: 230, marketValue: null, correctionDate: 'junk' });
+    const chartPlans = await planned(chartDeps, (d) => existingBoth(d, company.points, '{"stale":true}'));
+    chartDeps.commonsApi.getPage.mockResolvedValue({ title: chartPageTitle(230), missing: '' });
+
+    await expect(applyPlans(chartDeps, chartPlans)).rejects.toThrow('missing revision');
+  });
+});
+
+describe('market cap charts reading and running', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    COMMONS_APPROVAL.approved = false;
+  });
+
+  afterEach(() => {
+    COMMONS_APPROVAL.approved = false;
+  });
+
+  it('reads companies with fallbacks and filters', async () => {
+    const deps = makeDeps();
+    const contents: Record<string, string> = {
+      'תבנית:חברות מאיה/נתונים': templateContent({
+        230: 'בזק', 155: 'מנרב', abc: 'x', 999: '',
+      }),
+      'תבנית:חברות מאיה/שם מלא/נתונים': templateContent({ 230: 'בזק בע"מ' }),
+      'תבנית:חברות מאיה/ויקינתונים/נתונים': templateContent({ 230: 'Q1', 155: 'junk' }),
+    };
+    deps.heApi.articleContent.mockImplementation(async (title: string) => ({ content: contents[title] }));
+
+    await expect(readCompanies(deps.heApi)).resolves.toStrictEqual([
+      {
+        mayaId: 155, articleTitle: 'מנרב', companyName: 'מנרב', wikidataId: undefined,
+      },
+      {
+        mayaId: 230, articleTitle: 'בזק', companyName: 'בזק בע"מ', wikidataId: 'Q1',
+      },
+    ]);
+  });
+
+  it('reads seed series across revision batches and skips empty revisions', async () => {
+    const deps = makeDeps();
+    deps.heApi.getArticleRevisions.mockImplementation(async function* revisions() {
+      yield [
+        { slots: { main: { '*': templateContent({ timestamp: '25 בדצמבר 2026', 230: '20.3 [[מיליארד]] [[שקל חדש|ש"ח]]' }) } } },
+        { slots: { main: {} } },
+        {},
+      ];
+      yield [
+        { slots: { main: { '*': templateContent({ timestamp: '29 בפברואר 2024', 230: '13.3 [[מיליארד]] [[שקל חדש|ש"ח]]' }) } } },
+      ];
+    });
+    const series = await readSeedSeries(deps.heApi);
+
+    expect(series.get(230)).toStrictEqual([['2024-02-29', 13.3], ['2026-12-25', 20.3]]);
+  });
+
+  it('refuses apply before approval and dryRun with apply', async () => {
+    const deps = makeDeps();
+
+    await expect(runMarketCapCharts(deps, { apply: true })).rejects.toThrow('not approved yet');
+    await expect(runMarketCapCharts(deps, { apply: true, dryRun: true }))
+      .rejects.toThrow('dryRun cannot be combined');
+    await expect(main({ apply: true, dryRun: true }, undefined, deps))
+      .rejects.toThrow('dryRun cannot be combined');
+    expect(deps.commonsApi.create).not.toHaveBeenCalled();
+  });
+
+  it('report-only run plans all eligible and reports the full total', async () => {
+    const deps = makeDeps();
+    mockRunInputs(deps, { 230: 'בזק', 155: 'מנרב' });
+    const result = await runMarketCapCharts(deps);
+
+    expect(result.eligible).toBe(2);
+    expect(result.plans).toHaveLength(2);
+    expect(result.edits).toBe(0);
+    expect(result.report).toContain('היסטוריה): 2');
+  });
+
+  it('approved chunked apply covers growth beyond 300 across partitions', async () => {
+    const items = Array.from({ length: 350 }, (_, i) => i);
+    const covered = [0, 1, 2, 3, 4, 5].flatMap(
+      (chunkIndex) => selectChunk(items, { chunkIndex, chunkCount: 6 }),
+    );
+
+    expect([
+      new Set(covered).size,
+      selectChunk(items, { offset: 340 }).length,
+      selectChunk(items, { offset: 10, limit: 5 }),
+      selectChunk(items, {}).length,
+      selectChunk(items, { chunkCount: 6 }).length,
+      selectChunk(items, { chunkIndex: 0 }).length,
+    ]).toStrictEqual([350, 10, [10, 11, 12, 13, 14], 350, 59, 350]);
+    expect([
+      () => selectChunk(items, { chunkIndex: 6, chunkCount: 6 }),
+      () => selectChunk(items, { chunkIndex: -1, chunkCount: 6 }),
+      () => selectChunk(items, { chunkCount: 0 }),
+      () => selectChunk(items, { chunkIndex: 0.5, chunkCount: 6 }),
+    ].map((fn) => {
+      try {
+        fn();
+        return 'no throw';
+      } catch (error: any) {
+        return error.message;
+      }
+    })).toStrictEqual([
+      'Invalid chunk 6/6', 'Invalid chunk -1/6', 'Invalid chunk 0/0', 'Invalid chunk 0.5/6',
+    ]);
+
+    COMMONS_APPROVAL.approved = true;
+    const deps = makeDeps();
+    const companiesData = Object.fromEntries(
+      Array.from({ length: 350 }, (_, i) => [1000 + i, `חברה ${i}`]),
+    );
+    mockRunInputs(deps, companiesData);
+    const result = await runMarketCapCharts(deps, { apply: true, chunkIndex: 5, chunkCount: 6 });
+
+    expect([
+      result.eligible,
+      result.plans.length,
+      result.selected.length > 0,
+      result.edits === result.selected.length * 2,
+      result.report.includes('היסטוריה): 350'),
+    ]).toStrictEqual([350, 350, true, true, true]);
+  });
+
+  it('guards Commons writes for Shabbat and reports the skip', async () => {
+    COMMONS_APPROVAL.approved = true;
+    const deps = makeDeps({ guardWrites: jest.fn(async () => undefined) });
+    mockRunInputs(deps, { 230: 'בזק' });
+    const result = await runMarketCapCharts(deps, { apply: true });
+
+    expect(result.skippedForShabbat).toBe(true);
+    expect(result.edits).toBe(0);
+    expect(deps.commonsApi.create).not.toHaveBeenCalled();
+
+    const guarded = makeDeps({
+      guardWrites: jest.fn(async (write: any) => write()),
+    });
+    mockRunInputs(guarded, { 230: 'בזק' });
+    const applied = await runMarketCapCharts(guarded, { apply: true, offset: 0, limit: 1 });
+
+    expect(applied.edits).toBe(2);
+    expect(applied.skippedForShabbat).toBe(false);
+  });
+
+  it('main publishes, creates, skips unchanged and honours dryRun', async () => {
+    const deps = makeDeps();
+    mockRunInputs(deps, { 230: 'בזק' });
+    deps.heApi.getPage.mockResolvedValue({ title: 'ויקיפדיה:בוט/גרפי שווי שוק', missing: '' });
+    await main({ dryRun: true }, { getRemainingTimeInMillis: () => 1000 }, deps);
+
+    expect(deps.heApi.create).not.toHaveBeenCalled();
+
+    await main({}, undefined, deps);
+
+    expect(deps.heApi.create).toHaveBeenCalledTimes(1);
+
+    const report = deps.heApi.create.mock.calls[0][2];
+
+    deps.heApi.getPage.mockResolvedValue({
+      title: 'ויקיפדיה:בוט/גרפי שווי שוק',
+      revisions: [{ revid: 3, slots: { main: { '*': report } } }],
+    });
+    await main(undefined, undefined, deps);
+
+    expect(deps.heApi.edit).not.toHaveBeenCalled();
+
+    deps.heApi.getPage.mockResolvedValue({
+      title: 'ויקיפדיה:בוט/גרפי שווי שוק',
+      revisions: [{ revid: 3, slots: { main: { '*': 'old' } } }],
+    });
+    await main({}, undefined, deps);
+
+    expect(deps.heApi.edit).toHaveBeenCalledTimes(1);
+
+    deps.heApi.getPage.mockResolvedValue({
+      title: 'ויקיפדיה:בוט/גרפי שווי שוק',
+      revisions: [{ slots: { main: { '*': 'old' } } }],
+    });
+
+    await expect(main({}, undefined, deps)).rejects.toThrow('Missing revision for report page');
+  });
+
+  it('creates default deps', async () => {
+    const heApi = WikiApiMock();
+    const deps = createMarketCapChartsDeps(heApi);
+
+    expect([deps.heApi === heApi, deps.fetchMaya === getMarketValueByIdMock,
+      /^\d{4}-\d{2}-\d{2}$/.test(deps.today)]).toStrictEqual([true, true, true]);
+    await expect(deps.sleepMs(1)).resolves.toBeUndefined();
+
+    wikiApiFactoryMock.mockReturnValue(heApi);
+    const defaultDeps = createMarketCapChartsDeps();
+    getMarketValueByIdMock.mockResolvedValue({ id: 230, marketValue: 20_400_000, correctionDate: '2026-12-28' });
+    mockRunInputs({ heApi, commonsApi: heApi }, { 230: 'בזק' });
+    await main({ dryRun: true });
+
+    expect(defaultDeps.heApi).toBe(heApi);
+    expect(baseWikiApiMock).toHaveBeenCalledWith(expect.objectContaining({
+      baseUrl: 'https://commons.wikimedia.org/w/api.php',
+    }));
   });
 });
