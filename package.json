@@ -31,6 +31,7 @@
   "homepage": "https://github.com/EladHeller/wiki-bot#readme",
   "dependencies": {
     "@aws-sdk/client-dynamodb": "3.1179.0",
+    "@aws-sdk/client-s3": "^3.1159.0",
     "@aws-sdk/client-scheduler": "3.1179.0",
     "@aws-sdk/client-sqs": "^3.1179.0",
     "@hebcal/core": "^6.16.1",
@@ -51,7 +52,6 @@
   },
   "devDependencies": {
     "@aws-sdk/client-cloudformation": "^3.1141.0",
-    "@aws-sdk/client-s3": "^3.1159.0",
     "@jest/globals": "^30.4.1",
     "@types/jest": "^30.0.0",
     "@types/jsdom": "^30.0.0",

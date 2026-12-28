@@ -24,6 +24,7 @@ type WikiRun = {
   executionId?: string;
   signal?: AbortSignal;
   writer?: ReturnType<typeof createRunWriter>;
+  markFailed: () => void;
 };
 
 const runs = new AsyncLocalStorage<WikiRun>();
@@ -42,6 +43,10 @@ export function runIdFromEvent(event: unknown): unknown {
 
 export function currentRun() {
   return runs.getStore();
+}
+
+export function markRunFailed() {
+  currentRun()?.markFailed();
 }
 
 export async function withRun<T>(
@@ -65,10 +70,10 @@ export async function withRun<T>(
   const writer = table ? createRunWriter(id, table, {
     signal, botName, botId, executionId,
   }) : undefined;
+  let failed = false;
   return runs.run({
-    id, signal, writer, executionId,
+    id, signal, writer, executionId, markFailed: () => { failed = true; },
   }, async () => {
-    let failed = false;
     try {
       return await callback(id);
     } catch (error) {

@@ -20,7 +20,7 @@ export type TemplateDataPage = {
   params?: unknown;
   maps?: { wikidata?: Record<string, string> };
 };
-type RevisionFilters = { user?: string; since?: Date };
+type RevisionFilters = { user?: string; since?: Date; startRevisionId?: number; endRevisionId?: number };
 type MoveOptions = { moveTalk?: boolean; watchlist?: 'nochange' };
 
 export interface IWikiApi {
@@ -340,13 +340,17 @@ export default function WikiApi(baseWikiApi = BaseWikiApi(defaultConfig)): IWiki
     title: string,
     limit: number,
     props = 'content|user|size|comment',
-    { user, since }: RevisionFilters = {},
+    {
+      user, since, startRevisionId, endRevisionId,
+    }: RevisionFilters = {},
   ): AsyncGenerator<Revision[], void, void> {
     const encodedProps = encodeURIComponent(props);
     const batchLimit = Math.min(500, limit);
     const params = new URLSearchParams();
     if (user) params.set('rvuser', user);
     if (since) params.set('rvend', since.toISOString());
+    if (startRevisionId != null) params.set('rvstartid', String(startRevisionId));
+    if (endRevisionId != null) params.set('rvendid', String(endRevisionId));
     const path = `?action=query&format=json&rvslots=*&prop=revisions&titles=${encodeURIComponent(title)}&rvlimit=${batchLimit}&rvprop=${encodedProps}&${params}`;
 
     yield* baseWikiApi.continueQuery(

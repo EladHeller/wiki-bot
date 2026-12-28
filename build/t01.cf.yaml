@@ -756,6 +756,66 @@ Resources:
             Name: template-data-maps-scheduler
             Enabled: false
 
+  MarketCapChartsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: market-cap-charts-function
+      Handler: dist/marketCapCharts/index.main
+      Policies:
+        - !Ref RecordRunHistoryPolicy
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+                - s3:PutObject
+              Resource: !Sub "arn:${AWS::Partition}:s3:::${BucketCodeName}/cache/market-cap-charts-history-v1.json"
+      Environment:
+        Variables:
+          MARKET_CAP_HISTORY_BUCKET: !Ref BucketCodeName
+      ReservedConcurrentExecutions: 1
+      Events:
+        SchedulePart1:
+          Type: Schedule
+          Properties:
+            Schedule: cron(0 8 ? * SUN *)
+            Name: market-cap-charts-scheduler-1
+            Enabled: false
+            Input: '{"apply": true, "chunkIndex": 0, "chunkCount": 6}'
+        SchedulePart2:
+          Type: Schedule
+          Properties:
+            Schedule: cron(20 8 ? * SUN *)
+            Name: market-cap-charts-scheduler-2
+            Enabled: false
+            Input: '{"apply": true, "chunkIndex": 1, "chunkCount": 6}'
+        SchedulePart3:
+          Type: Schedule
+          Properties:
+            Schedule: cron(40 8 ? * SUN *)
+            Name: market-cap-charts-scheduler-3
+            Enabled: false
+            Input: '{"apply": true, "chunkIndex": 2, "chunkCount": 6}'
+        SchedulePart4:
+          Type: Schedule
+          Properties:
+            Schedule: cron(0 9 ? * SUN *)
+            Name: market-cap-charts-scheduler-4
+            Enabled: false
+            Input: '{"apply": true, "chunkIndex": 3, "chunkCount": 6}'
+        SchedulePart5:
+          Type: Schedule
+          Properties:
+            Schedule: cron(20 9 ? * SUN *)
+            Name: market-cap-charts-scheduler-5
+            Enabled: false
+            Input: '{"apply": true, "chunkIndex": 4, "chunkCount": 6}'
+        SchedulePart6:
+          Type: Schedule
+          Properties:
+            Schedule: cron(40 9 ? * SUN *)
+            Name: market-cap-charts-scheduler-6
+            Enabled: false
+            Input: '{"apply": true, "chunkIndex": 5, "chunkCount": 6}'
   MainPageCheckFunction:
     Type: AWS::Serverless::Function
     Properties:

@@ -23,6 +23,7 @@ export async function getMarketValueById(companyId: string | number): Promise<Ma
   try {
     const { data } = await axios.get<MayaCompanyDetails | null>(url, {
       headers: { Accept: 'application/json', 'Accept-Language': 'he' },
+      timeout: 15_000,
     });
     if (
       data?.companyId !== Number(companyId)
