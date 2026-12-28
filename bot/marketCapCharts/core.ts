@@ -260,11 +260,17 @@ export function parseTabularPoints(content: string): MarketCapPoint[] | null {
   }
 }
 
-export type PageAction = 'create' | 'update' | 'unchanged';
+export type PageAction = 'create' | 'update' | 'unchanged' | 'error';
+
+export type ApplyOutcome = {
+  mayaId: number;
+  status: 'completed' | 'failed' | 'deferred' | 'skipped';
+  edits: number;
+};
 
 export type CompanyPlan = {
   company: CompanySeries;
-  action: 'create' | 'update' | 'unchanged' | 'skip-no-current-value';
+  action: 'create' | 'update' | 'unchanged' | 'skip-no-current-value' | 'error';
   tabAction: PageAction;
   chartAction: PageAction;
   fillPoints: MarketCapPoint[];
@@ -279,26 +285,39 @@ export function formatReport(
   date: string,
   applied: boolean,
   eligibleTotal = plans.length,
+  outcomes: ApplyOutcome[] = [],
 ): string {
   const count = (action: CompanyPlan['action']) => plans.filter((plan) => plan.action === action).length;
+  const byCompany = new Map(outcomes.map((outcome) => [outcome.mayaId, outcome]));
+  const statusLabels: Record<ApplyOutcome['status'], string> = {
+    completed: 'הושלם',
+    failed: 'שגיאה',
+    deferred: 'נדחה עקב מגבלת זמן',
+    skipped: 'לא בוצע',
+  };
   const lines = plans.map((plan) => {
     const { company } = plan;
     const first = plan.mergedPoints[0][0];
     const last = plan.mergedPoints[plan.mergedPoints.length - 1][0];
+    const outcome = byCompany.get(company.mayaId);
+    const execution = applied
+      ? ` || ${statusLabels[outcome?.status ?? 'skipped']} || ${outcome?.edits ?? 0}`
+      : '';
     return `| ${company.mayaId} || [[${company.articleTitle}]] || ${plan.tabAction} `
       + `|| ${plan.chartAction} || ${plan.newPoints.length} || ${plan.totalPoints} `
-      + `|| ${first} || ${last}`;
+      + `|| ${first} || ${last}${execution}`;
   });
   return [
     '{{לא לארכוב}}',
     `דוח ${applied ? 'ריצת' : 'תכנון'} גרפי שווי שוק, ${date}.`,
+    applied ? 'הדוח מציג רק את החברות שנבחרו לריצה זו. עמודות התכנון אינן תוצאות הביצוע.' : 'הדוח מציג תכנון בלבד.',
     '',
     `חברות זכאיות (ערך בוויקיפדיה ושנה ומעלה של היסטוריה): ${eligibleTotal}. `
-      + `ליצירה: ${count('create')}, לעדכון: ${count('update')}, `
-      + `ללא שינוי: ${count('unchanged')}, בלי ערך נוכחי ממאי"ה: ${count('skip-no-current-value')}.`,
+      + `חברות שנכללו בדוח: ${plans.length}. ליצירה: ${count('create')}, לעדכון: ${count('update')}, `
+      + `ללא שינוי: ${count('unchanged')}, בלי ערך נוכחי ממאי"ה: ${count('skip-no-current-value')}, שגיאות תכנון: ${count('error')}.`,
     '',
     '{| class="wikitable sortable"',
-    '! מזהה מאי"ה !! ערך !! נתונים !! גרף !! נקודות חדשות !! סך נקודות !! מתאריך !! עד תאריך',
+    `! מזהה מאי"ה !! ערך !! תכנון נתונים !! תכנון גרף !! נקודות חדשות !! סך נקודות !! מתאריך !! עד תאריך${applied ? ' !! מצב ביצוע !! עריכות שבוצעו' : ''}`,
     '|-',
     ...lines.flatMap((line) => [line, '|-']),
     '|}',

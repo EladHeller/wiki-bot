@@ -1,12 +1,15 @@
+import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { getMarketValueById, MayaMarketValue } from '../API/mayaMarketValue';
 import shabathProtectorDecorator from '../decorators/shabathProtector';
 import { withRun } from '../runHistory/identity';
 import { contentFromPage } from '../utilities';
+import { logger } from '../utilities/logger';
 import BaseWikiApi from '../wiki/BaseWikiApi';
 import { findTemplate, getTemplateKeyValueData } from '../wiki/newTemplateParser';
 import WikiApi, { IWikiApi } from '../wiki/WikiApi';
 import {
+  ApplyOutcome,
   buildChartDefinition,
   buildSeriesByCompany,
   buildTabularData,
@@ -39,6 +42,8 @@ const REPORT_SUMMARY = 'עדכון דוח גרפי שווי שוק';
 const CREATE_SUMMARY = 'יצירת נתוני גרף שווי שוק';
 const UPDATE_SUMMARY = 'עדכון נתוני גרף שווי שוק';
 const TITLES_BATCH_SIZE = 50;
+const DEFAULT_APPLY_LIMIT = 50;
+const WRITE_TIME_RESERVE_MS = 90_000;
 
 // Flip both only after Commons approves the bot task and grants the bot flag:
 // https://commons.wikimedia.org/wiki/Commons:Bots/Requests/Sapper-bot
@@ -53,6 +58,7 @@ export type MarketCapChartsDeps = {
   fetchMaya: (mayaId: number) => Promise<MayaMarketValue>;
   sleepMs: (ms: number) => Promise<void>;
   today: string;
+  remainingMs?: () => number;
   guardWrites?: <T>(write: () => Promise<T>) => Promise<T | undefined>;
 };
 
@@ -119,8 +125,8 @@ async function mayaPoint(
 }
 
 type ExistingPages = {
-  tabPoints: Map<number, MarketCapPoint[] | null>;
-  chartContents: Map<number, string | null>;
+  tabPoints: Map<number, MarketCapPoint[] | null | undefined>;
+  chartContents: Map<number, string | null | undefined>;
 };
 
 async function readExistingPages(
@@ -132,25 +138,99 @@ async function readExistingPages(
   for (let index = 0; index < titles.length; index += TITLES_BATCH_SIZE) {
     infos.push(...await commonsApi.info(titles.slice(index, index + TITLES_BATCH_SIZE)));
   }
-  const existingTitles = new Set(
-    infos.filter((info) => info.missing == null && info.title).map((info) => info.title as string),
-  );
-  const contents = existingTitles.size
-    ? await commonsApi.pagesContent([...existingTitles])
-    : {};
+  const byTitle = new Map(infos.map((info) => [info.title, info]));
+  const existingTitles = infos.filter((info) => info.missing == null && info.title)
+    .map((info) => info.title as string);
+  const contents = existingTitles.length ? await commonsApi.pagesContent(existingTitles) : {};
+  // Null means confirmed missing; undefined means the page could not be read.
+  const read = (title: string) => {
+    const info = byTitle.get(title);
+    if (!info) return undefined;
+    return info.missing != null ? null : contents[title] || undefined;
+  };
   return {
-    tabPoints: new Map(companies.map(({ mayaId }) => [
-      mayaId,
-      existingTitles.has(dataPageTitle(mayaId))
-        ? parseTabularPoints(contents[dataPageTitle(mayaId)] ?? '')
-        : null,
-    ])),
-    chartContents: new Map(companies.map(({ mayaId }) => [
-      mayaId,
-      existingTitles.has(chartPageTitle(mayaId))
-        ? contents[chartPageTitle(mayaId)] ?? ''
-        : null,
-    ])),
+    tabPoints: new Map(companies.map(({ mayaId }) => {
+      const content = read(dataPageTitle(mayaId));
+      return [mayaId, content == null ? content : parseTabularPoints(content) ?? undefined];
+    })),
+    chartContents: new Map(companies.map(({ mayaId }) => [mayaId, read(chartPageTitle(mayaId))])),
+  };
+}
+
+function errorPlan(company: CompanySeries): CompanyPlan {
+  return {
+    company,
+    action: 'error',
+    tabAction: 'error',
+    chartAction: 'error',
+    fillPoints: [],
+    currentPoint: null,
+    newPoints: [],
+    mergedPoints: company.points,
+    totalPoints: company.points.length,
+  };
+}
+
+async function planCompany(
+  deps: MarketCapChartsDeps,
+  existing: ExistingPages,
+  company: CompanySeries,
+): Promise<CompanyPlan> {
+  const existingPoints = existing.tabPoints.get(company.mayaId);
+  const chartContent = existing.chartContents.get(company.mayaId);
+  if (existingPoints === undefined || chartContent === undefined) {
+    logger.logError(`Cannot read Commons pages for Maya company ${company.mayaId}`);
+    return errorPlan(company);
+  }
+  let currentPoint: MarketCapPoint | null;
+  let chartAction: PageAction;
+  try {
+    currentPoint = await mayaPoint(deps, company.mayaId);
+    if (chartContent === null) {
+      chartAction = 'create';
+    } else {
+      chartAction = isDeepStrictEqual(JSON.parse(chartContent), JSON.parse(buildChartDefinition(company)))
+        ? 'unchanged' : 'update';
+    }
+  } catch (error) {
+    logger.logError(`Cannot plan market-cap charts for Maya company ${company.mayaId}: ${error}`);
+    return errorPlan(company);
+  }
+  const fillPoints = existingPoints == null
+    ? company.points
+    : company.points.filter(([date]) => !existingPoints.some(([existingDate]) => existingDate === date));
+  const filled = fillMissingPoints(existingPoints ?? [], company.points);
+  const mergedPoints = currentPoint ? mergePoints(filled, [currentPoint]) : filled;
+  const tabChanged = existingPoints != null
+    && JSON.stringify(mergedPoints) !== JSON.stringify(existingPoints);
+  let tabAction: PageAction = 'unchanged';
+  if (existingPoints == null) {
+    tabAction = 'create';
+  } else if (tabChanged) {
+    tabAction = 'update';
+  }
+  const existingByDate = new Map(existingPoints ?? []);
+  const newPoints = mergedPoints.filter(
+    ([date, value]) => existingByDate.get(date) !== value,
+  );
+  let action: CompanyPlan['action'] = 'unchanged';
+  if (tabAction === 'create' || chartAction === 'create') {
+    action = 'create';
+  } else if (tabAction === 'update' || chartAction === 'update') {
+    action = 'update';
+  } else if (!currentPoint) {
+    action = 'skip-no-current-value';
+  }
+  return {
+    company,
+    action,
+    tabAction,
+    chartAction,
+    fillPoints,
+    currentPoint,
+    newPoints,
+    mergedPoints,
+    totalPoints: mergedPoints.length,
   };
 }
 
@@ -161,130 +241,127 @@ export async function planCompanies(
   const existing = await readExistingPages(deps.commonsApi, companies);
   const plans: CompanyPlan[] = [];
   for (const company of companies) {
-    const currentPoint = await mayaPoint(deps, company.mayaId);
-    const existingPoints = existing.tabPoints.get(company.mayaId) ?? null;
-    const fillPoints = existingPoints == null
-      ? company.points
-      : company.points.filter(([date]) => !existingPoints.some(([existingDate]) => existingDate === date));
-    const filled = fillMissingPoints(existingPoints ?? [], company.points);
-    const mergedPoints = currentPoint ? mergePoints(filled, [currentPoint]) : filled;
-    const tabChanged = existingPoints != null
-      && JSON.stringify(mergedPoints) !== JSON.stringify(existingPoints);
-    let tabAction: PageAction = 'unchanged';
-    if (existingPoints == null) {
-      tabAction = 'create';
-    } else if (tabChanged) {
-      tabAction = 'update';
-    }
-    const chartContent = existing.chartContents.get(company.mayaId) ?? null;
-    let chartAction: PageAction = 'unchanged';
-    if (chartContent == null) {
-      chartAction = 'create';
-    } else if (chartContent !== buildChartDefinition(company)) {
-      chartAction = 'update';
-    }
-    const existingByDate = new Map(existingPoints ?? []);
-    const newPoints = mergedPoints.filter(
-      ([date, value]) => existingByDate.get(date) !== value,
-    );
-    let action: CompanyPlan['action'] = 'unchanged';
-    if (tabAction === 'create' || chartAction === 'create') {
-      action = 'create';
-    } else if (tabAction === 'update' || chartAction === 'update') {
-      action = 'update';
-    } else if (!currentPoint) {
-      action = 'skip-no-current-value';
-    }
-    plans.push({
-      company,
-      action,
-      tabAction,
-      chartAction,
-      fillPoints,
-      currentPoint,
-      newPoints,
-      mergedPoints,
-      totalPoints: mergedPoints.length,
-    });
+    plans.push(await planCompany(deps, existing, company));
   }
   return plans;
+}
+
+class DeadlineError extends Error {}
+
+async function applyPlan(
+  deps: MarketCapChartsDeps,
+  plan: CompanyPlan,
+  edit: (write: () => Promise<unknown>) => Promise<void>,
+  checkTime: () => void,
+) {
+  const { company } = plan;
+  if (plan.tabAction === 'create') {
+    await edit(() => deps.commonsApi.create(
+      dataPageTitle(company.mayaId),
+      CREATE_SUMMARY,
+      buildTabularData(company, plan.mergedPoints),
+    ));
+  } else if (plan.tabAction === 'update') {
+    const page = await deps.commonsApi.getPage(dataPageTitle(company.mayaId));
+    const { content, revid } = contentFromPage(page);
+    const existingPoints = parseTabularPoints(content ?? '');
+    if (!revid || !existingPoints) {
+      throw new Error(`Cannot update ${dataPageTitle(company.mayaId)}: missing revision or data`);
+    }
+    const filled = fillMissingPoints(existingPoints, plan.fillPoints);
+    const merged = plan.currentPoint ? mergePoints(filled, [plan.currentPoint]) : filled;
+    await edit(() => deps.commonsApi.edit(
+      dataPageTitle(company.mayaId),
+      UPDATE_SUMMARY,
+      buildTabularData(company, merged),
+      revid,
+    ));
+  }
+  if (plan.chartAction === 'create') {
+    await edit(() => deps.commonsApi.create(
+      chartPageTitle(company.mayaId),
+      CREATE_SUMMARY,
+      buildChartDefinition(company),
+    ));
+  } else if (plan.chartAction === 'update') {
+    checkTime();
+    const page = await deps.commonsApi.getPage(chartPageTitle(company.mayaId));
+    const { revid } = contentFromPage(page);
+    if (!revid) {
+      throw new Error(`Cannot update ${chartPageTitle(company.mayaId)}: missing revision`);
+    }
+    await edit(() => deps.commonsApi.edit(
+      chartPageTitle(company.mayaId),
+      UPDATE_SUMMARY,
+      buildChartDefinition(company),
+      revid,
+    ));
+  }
 }
 
 export async function applyPlans(
   deps: MarketCapChartsDeps,
   plans: CompanyPlan[],
-): Promise<number> {
+) {
   let edits = 0;
+  let attempts = 0;
+  const outcomes: ApplyOutcome[] = [];
+  const checkTime = () => {
+    if ((deps.remainingMs?.() ?? Infinity) <= WRITE_TIME_RESERVE_MS) {
+      throw new DeadlineError();
+    }
+  };
   const edit = async (write: () => Promise<unknown>) => {
-    if (edits > 0) {
+    checkTime();
+    if (attempts > 0) {
       await deps.sleepMs(EDIT_INTERVAL_MS);
     }
-    await write();
-    edits += 1;
+    attempts += 1;
+    const response = await write() as { edit?: { nochange?: unknown } } | undefined;
+    if (response?.edit?.nochange == null) {
+      edits += 1;
+    }
   };
   for (const plan of plans) {
-    const { company } = plan;
-    if (plan.tabAction === 'create') {
-      await edit(() => deps.commonsApi.create(
-        dataPageTitle(company.mayaId),
-        CREATE_SUMMARY,
-        buildTabularData(company, plan.mergedPoints),
-      ));
-    } else if (plan.tabAction === 'update') {
-      const page = await deps.commonsApi.getPage(dataPageTitle(company.mayaId));
-      const { content, revid } = contentFromPage(page);
-      const existingPoints = parseTabularPoints(content ?? '');
-      if (!revid || !existingPoints) {
-        throw new Error(`Cannot update ${dataPageTitle(company.mayaId)}: missing revision or data`);
+    const before = edits;
+    const { mayaId } = plan.company;
+    let status: ApplyOutcome['status'] = 'completed';
+    if (plan.action === 'error') {
+      status = 'failed';
+    } else {
+      try {
+        checkTime();
+        await applyPlan(deps, plan, edit, checkTime);
+      } catch (error) {
+        if (error instanceof DeadlineError) {
+          status = 'deferred';
+        } else {
+          status = 'failed';
+          logger.logError(`Cannot apply market-cap charts for Maya company ${mayaId}: ${error}`);
+        }
       }
-      const filled = fillMissingPoints(existingPoints, plan.fillPoints);
-      const merged = plan.currentPoint ? mergePoints(filled, [plan.currentPoint]) : filled;
-      await edit(() => deps.commonsApi.edit(
-        dataPageTitle(company.mayaId),
-        UPDATE_SUMMARY,
-        buildTabularData(company, merged),
-        revid,
-      ));
     }
-    if (plan.chartAction === 'create') {
-      await edit(() => deps.commonsApi.create(
-        chartPageTitle(company.mayaId),
-        CREATE_SUMMARY,
-        buildChartDefinition(company),
-      ));
-    } else if (plan.chartAction === 'update') {
-      const page = await deps.commonsApi.getPage(chartPageTitle(company.mayaId));
-      const { revid } = contentFromPage(page);
-      if (!revid) {
-        throw new Error(`Cannot update ${chartPageTitle(company.mayaId)}: missing revision`);
-      }
-      await edit(() => deps.commonsApi.edit(
-        chartPageTitle(company.mayaId),
-        UPDATE_SUMMARY,
-        buildChartDefinition(company),
-        revid,
-      ));
-    }
+    outcomes.push({ mayaId, status, edits: edits - before });
   }
-  return edits;
+  return { edits, outcomes };
 }
 
-const publishReport = shabathProtectorDecorator(async (api: IWikiApi, report: string) => {
-  const page = await api.getPage(REPORT_PAGE);
+const publishReport = shabathProtectorDecorator(async (api: IWikiApi, reportPage: string, report: string) => {
+  const page = await api.getPage(reportPage);
   if (page.missing != null) {
-    await api.create(REPORT_PAGE, REPORT_SUMMARY, report);
+    await api.create(reportPage, REPORT_SUMMARY, report);
     return;
   }
   const { content, revid } = contentFromPage(page);
   if (!revid) {
-    throw new Error(`Missing revision for report page: ${REPORT_PAGE}`);
+    throw new Error(`Missing revision for report page: ${reportPage}`);
   }
   if (content !== report) {
-    await api.edit(REPORT_PAGE, REPORT_SUMMARY, report, revid);
+    await api.edit(reportPage, REPORT_SUMMARY, report, revid);
   }
 });
 
-export function selectChunk<T>(
+export function selectChunk<T extends { mayaId: number }>(
   items: T[],
   options: MarketCapChartsOptions,
 ): T[] {
@@ -295,10 +372,14 @@ export function selectChunk<T>(
       || !Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= chunkCount) {
       throw new Error(`Invalid chunk ${chunkIndex}/${chunkCount}`);
     }
-    return items.filter((_, index) => index % chunkCount === chunkIndex);
+    return items.filter(({ mayaId }) => mayaId % chunkCount === chunkIndex);
   }
   const offset = options.offset ?? 0;
-  return options.limit == null ? items.slice(offset) : items.slice(offset, offset + options.limit);
+  const limit = options.limit ?? DEFAULT_APPLY_LIMIT;
+  if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1) {
+    throw new Error(`Invalid offset/limit ${offset}/${limit}`);
+  }
+  return items.slice(offset, offset + limit);
 }
 
 export async function runMarketCapCharts(
@@ -320,31 +401,32 @@ export async function runMarketCapCharts(
     readSeedSeries(deps.heApi),
   ]);
   const eligible = eligibleCompanies(companies, seriesByCompany, deps.today);
-  const plans = await planCompanies(deps, eligible);
-  const selected = apply ? selectChunk(plans, options) : plans;
+  const selectedCompanies = apply ? selectChunk(eligible, options) : eligible;
+  const plans = await planCompanies(deps, selectedCompanies);
   let edits = 0;
+  let outcomes: ApplyOutcome[] = [];
   let skippedForShabbat = false;
   if (apply) {
     const guard = deps.guardWrites
       ?? (<T>(write: () => Promise<T>) => shabathProtectorDecorator(write)());
-    const guardedEdits = await guard(() => applyPlans(deps, selected));
-    if (guardedEdits == null) {
+    const applied = await guard(() => applyPlans(deps, plans));
+    if (applied == null) {
       skippedForShabbat = true;
     } else {
-      edits = guardedEdits;
+      ({ edits, outcomes } = applied);
     }
   }
-  const report = formatReport(plans, deps.today, apply, eligible.length);
+  const report = formatReport(plans, deps.today, apply, eligible.length, outcomes);
   console.log(
     `Market-cap charts: ${eligible.length} eligible companies, `
-    + `${selected.length} planned in this run, ${edits} Commons edits`
+    + `${plans.length} planned in this run, ${edits} Commons edits`
     + `${skippedForShabbat ? ', skipped for Shabbat/holiday' : ''}`,
   );
   return {
     eligible: eligible.length,
     plans,
-    selected,
     edits,
+    outcomes,
     skippedForShabbat,
     report,
   };
@@ -373,11 +455,33 @@ export async function main(
     throw new Error('dryRun cannot be combined with apply; refusing to edit Commons');
   }
   return withRun(runId, async () => {
-    const result = await runMarketCapCharts(deps, options);
-    if (!options.dryRun) {
-      await publishReport(deps.heApi, result.report);
+    const result = await runMarketCapCharts({
+      ...deps, remainingMs: context ? () => context.getRemainingTimeInMillis() : deps.remainingMs,
+    }, options);
+    let reportPage = REPORT_PAGE;
+    if (options.apply) {
+      if (options.chunkCount != null || options.chunkIndex != null) {
+        reportPage += `/חלק ${(options.chunkIndex ?? 0) + 1} מתוך ${options.chunkCount ?? 1}`;
+      } else {
+        const offset = options.offset ?? 0;
+        reportPage += `/חברות ${offset + 1}–${offset + (options.limit ?? DEFAULT_APPLY_LIMIT)}`;
+      }
     }
-    return result;
+    if (!options.dryRun) {
+      await publishReport(deps.heApi, reportPage, result.report);
+    }
+    return {
+      eligible: result.eligible,
+      planned: result.plans.length,
+      edits: result.edits,
+      failed: options.apply
+        ? result.outcomes.filter(({ status }) => status === 'failed').length
+        : result.plans.filter(({ action }) => action === 'error').length,
+      deferred: result.outcomes.filter(({ status }) => status === 'deferred').length,
+      skippedForShabbat: result.skippedForShabbat,
+      reportPage,
+      report: result.report,
+    };
   }, {
     botName: 'בוט גרפי שווי שוק',
     remainingMs: context?.getRemainingTimeInMillis(),

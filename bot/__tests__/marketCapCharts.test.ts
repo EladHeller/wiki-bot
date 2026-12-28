@@ -408,7 +408,7 @@ describe('market cap charts planning', () => {
     expect(skip.currentPoint).toBeNull();
   });
 
-  it('treats existing titles without returned content as missing data', async () => {
+  it('reports existing titles without returned content as errors', async () => {
     const deps = makeDeps();
     deps.commonsApi.info.mockResolvedValue([
       { title: dataPageTitle(230), lastrevid: 1 },
@@ -417,11 +417,10 @@ describe('market cap charts planning', () => {
     deps.commonsApi.pagesContent.mockResolvedValue({});
     const [plan] = await planCompanies(deps, [company]);
 
-    expect(plan.tabAction).toBe('create');
-    expect(plan.chartAction).toBe('update');
+    expect([plan.action, plan.tabAction, plan.chartAction]).toStrictEqual(['error', 'error', 'error']);
   });
 
-  it('treats unparseable existing tab content as creation', async () => {
+  it('reports unparseable existing tab content as an error', async () => {
     const deps = makeDeps();
     deps.commonsApi.info.mockResolvedValue([
       { title: dataPageTitle(230), lastrevid: 1 },
@@ -433,8 +432,56 @@ describe('market cap charts planning', () => {
     });
     const [plan] = await planCompanies(deps, [company]);
 
-    expect(plan.tabAction).toBe('create');
-    expect(plan.chartAction).toBe('unchanged');
+    expect([plan.action, plan.tabAction, plan.chartAction]).toStrictEqual(['error', 'error', 'error']);
+  });
+
+  it('never treats an omitted info result or missing chart content as a confirmed missing page', async () => {
+    const deps = makeDeps();
+    deps.commonsApi.info.mockResolvedValue([
+      { title: dataPageTitle(230), lastrevid: 1 },
+    ]);
+    deps.commonsApi.pagesContent.mockResolvedValue({
+      [dataPageTitle(230)]: buildTabularData(bezeq, company.points),
+    });
+    const [omitted] = await planCompanies(deps, [company]);
+
+    expect(omitted.action).toBe('error');
+
+    deps.commonsApi.info.mockResolvedValue([
+      { title: dataPageTitle(230), lastrevid: 1 },
+      { title: chartPageTitle(230), lastrevid: 2 },
+    ]);
+    const [unreadable] = await planCompanies(deps, [company]);
+
+    expect(unreadable.action).toBe('error');
+    expect(deps.fetchMaya).not.toHaveBeenCalled();
+  });
+
+  it('compares chart definitions semantically rather than by whitespace', async () => {
+    const deps = makeDeps();
+    existingBoth(deps, [...company.points, ['2026-12-28', 20.4]], JSON.stringify(JSON.parse(buildChartDefinition(bezeq))));
+    const [plan] = await planCompanies(deps, [company]);
+
+    expect(plan.action).toBe('unchanged');
+  });
+
+  it('isolates a failed Maya request and still plans the next company', async () => {
+    const deps = makeDeps();
+    const second = { ...company, mayaId: 231 };
+    statefulCommons(deps, new Map());
+    deps.fetchMaya.mockRejectedValueOnce(new Error('Maya unavailable'));
+    const plans = await planCompanies(deps, [company, second]);
+
+    expect(plans.map(({ action }) => action)).toStrictEqual(['error', 'create']);
+    await expect(applyPlans(deps, plans)).resolves.toStrictEqual({
+      edits: 2,
+      outcomes: [
+        { mayaId: 230, edits: 0, status: 'failed' },
+        { mayaId: 231, edits: 2, status: 'completed' },
+      ],
+    });
+    expect(deps.commonsApi.create.mock.calls.map(([title]: any) => title))
+      .toStrictEqual([dataPageTitle(231), chartPageTitle(231)]);
   });
 });
 
@@ -459,13 +506,13 @@ describe('market cap charts applying', () => {
     statefulCommons(deps, state);
     const [plan] = await planCompanies(deps, [company]);
 
-    await expect(applyPlans(deps, [plan])).resolves.toBe(2);
+    await expect(applyPlans(deps, [plan])).resolves.toMatchObject({ edits: 2 });
     expect(deps.sleepMs).toHaveBeenCalledWith(5000);
 
     const [second] = await planCompanies(deps, [company]);
 
     expect(second.action).toBe('unchanged');
-    await expect(applyPlans(deps, [second])).resolves.toBe(0);
+    await expect(applyPlans(deps, [second])).resolves.toMatchObject({ edits: 0 });
   });
 
   it('retries chart creation after partial creation', async () => {
@@ -474,13 +521,15 @@ describe('market cap charts applying', () => {
     statefulCommons(deps, state, 1);
     const [plan] = await planCompanies(deps, [company]);
 
-    await expect(applyPlans(deps, [plan])).rejects.toThrow('chart failed');
+    await expect(applyPlans(deps, [plan])).resolves.toStrictEqual({
+      edits: 1, outcomes: [{ mayaId: 230, edits: 1, status: 'failed' }],
+    });
     expect(state.has(dataPageTitle(230))).toBe(true);
 
     const [retry] = await planCompanies(deps, [company]);
 
     expect([retry.tabAction, retry.chartAction]).toStrictEqual(['unchanged', 'create']);
-    await expect(applyPlans(deps, [retry])).resolves.toBe(1);
+    await expect(applyPlans(deps, [retry])).resolves.toMatchObject({ edits: 1 });
     expect(state.has(chartPageTitle(230))).toBe(true);
   });
 
@@ -499,7 +548,7 @@ describe('market cap charts applying', () => {
       async (title: string) => pageWithContent(title, pages.get(title) as string),
     );
 
-    await expect(applyPlans(deps, plans)).resolves.toBe(2);
+    await expect(applyPlans(deps, plans)).resolves.toMatchObject({ edits: 2 });
 
     const tabEdit = deps.commonsApi.edit.mock.calls.find(([title]: any) => title.endsWith('.tab'));
 
@@ -518,24 +567,83 @@ describe('market cap charts applying', () => {
       revisions: [{ revid: 7, slots: { main: { '*': buildTabularData(bezeq, company.points) } } }],
     });
 
-    await expect(applyPlans(deps, plans)).resolves.toBe(1);
+    await expect(applyPlans(deps, plans)).resolves.toMatchObject({ edits: 1 });
     expect(JSON.parse(deps.commonsApi.edit.mock.calls[0][2]).data)
       .toContainEqual(['2026-11-01', 19.1]);
   });
 
-  it('throws when tab or chart revision is missing at apply time', async () => {
+  it('records a failure when tab or chart revision is missing at apply time', async () => {
     const deps = makeDeps();
     const tabPlans = await planned(deps, (d) => existingBoth(d));
     deps.commonsApi.getPage.mockResolvedValue({ title: dataPageTitle(230), missing: '' });
 
-    await expect(applyPlans(deps, tabPlans)).rejects.toThrow('missing revision or data');
+    await expect(applyPlans(deps, tabPlans)).resolves.toStrictEqual({
+      edits: 0, outcomes: [{ mayaId: 230, edits: 0, status: 'failed' }],
+    });
 
     const chartDeps = makeDeps();
     chartDeps.fetchMaya.mockResolvedValue({ id: 230, marketValue: null, correctionDate: 'junk' });
     const chartPlans = await planned(chartDeps, (d) => existingBoth(d, company.points, '{"stale":true}'));
     chartDeps.commonsApi.getPage.mockResolvedValue({ title: chartPageTitle(230), missing: '' });
 
-    await expect(applyPlans(chartDeps, chartPlans)).rejects.toThrow('missing revision');
+    await expect(applyPlans(chartDeps, chartPlans)).resolves.toStrictEqual({
+      edits: 0, outcomes: [{ mayaId: 230, edits: 0, status: 'failed' }],
+    });
+  });
+
+  it('defers remaining edits when the invocation approaches its deadline and can resume', async () => {
+    const remainingMs = jest.fn().mockReturnValueOnce(200000).mockReturnValueOnce(200000).mockReturnValue(80000);
+    const deps = makeDeps({ remainingMs });
+    const state = new Map<string, string>();
+    statefulCommons(deps, state);
+    const second = { ...company, mayaId: 231 };
+    const plans = await planCompanies(deps, [company, second]);
+
+    await expect(applyPlans(deps, plans)).resolves.toStrictEqual({
+      edits: 1,
+      outcomes: [
+        { mayaId: 230, edits: 1, status: 'deferred' },
+        { mayaId: 231, edits: 0, status: 'deferred' },
+      ],
+    });
+    expect([...state.keys()]).toStrictEqual([dataPageTitle(230)]);
+
+    remainingMs.mockReturnValue(200000);
+    const retry = await planCompanies(deps, [company, second]);
+
+    await expect(applyPlans(deps, retry)).resolves.toMatchObject({ edits: 3 });
+    expect(state.size).toBe(4);
+  });
+
+  it('does not count a successful no-op response as an edit', async () => {
+    const deps = makeDeps();
+    existingBoth(deps);
+    const plans = await planCompanies(deps, [company]);
+    deps.commonsApi.getPage.mockResolvedValue(
+      pageWithContent(dataPageTitle(230), buildTabularData(bezeq, company.points)),
+    );
+    deps.commonsApi.edit.mockResolvedValue({ edit: { result: 'Success', nochange: '' } });
+
+    await expect(applyPlans(deps, plans)).resolves.toStrictEqual({
+      edits: 0, outcomes: [{ mayaId: 230, edits: 0, status: 'completed' }],
+    });
+  });
+
+  it('continues after a write failure and rate-limits subsequent attempts', async () => {
+    const deps = makeDeps();
+    statefulCommons(deps, new Map());
+    const second = { ...company, mayaId: 231 };
+    const plans = await planCompanies(deps, [company, second]);
+    deps.commonsApi.create.mockRejectedValueOnce(new Error('create failed'));
+
+    await expect(applyPlans(deps, plans)).resolves.toStrictEqual({
+      edits: 2,
+      outcomes: [
+        { mayaId: 230, edits: 0, status: 'failed' },
+        { mayaId: 231, edits: 2, status: 'completed' },
+      ],
+    });
+    expect(deps.sleepMs.mock.calls).toStrictEqual([[5000], [5000]]);
   });
 });
 
@@ -610,7 +718,7 @@ describe('market cap charts reading and running', () => {
   });
 
   it('approved chunked apply covers growth beyond 300 across partitions', async () => {
-    const items = Array.from({ length: 350 }, (_, i) => i);
+    const items = Array.from({ length: 350 }, (_, i) => ({ mayaId: i }));
     const covered = [0, 1, 2, 3, 4, 5].flatMap(
       (chunkIndex) => selectChunk(items, { chunkIndex, chunkCount: 6 }),
     );
@@ -618,11 +726,11 @@ describe('market cap charts reading and running', () => {
     expect([
       new Set(covered).size,
       selectChunk(items, { offset: 340 }).length,
-      selectChunk(items, { offset: 10, limit: 5 }),
+      selectChunk(items, { offset: 10, limit: 5 }).map(({ mayaId }) => mayaId),
       selectChunk(items, {}).length,
       selectChunk(items, { chunkCount: 6 }).length,
       selectChunk(items, { chunkIndex: 0 }).length,
-    ]).toStrictEqual([350, 10, [10, 11, 12, 13, 14], 350, 59, 350]);
+    ]).toStrictEqual([350, 10, [10, 11, 12, 13, 14], 50, 59, 350]);
     expect([
       () => selectChunk(items, { chunkIndex: 6, chunkCount: 6 }),
       () => selectChunk(items, { chunkIndex: -1, chunkCount: 6 }),
@@ -650,10 +758,126 @@ describe('market cap charts reading and running', () => {
     expect([
       result.eligible,
       result.plans.length,
-      result.selected.length > 0,
-      result.edits === result.selected.length * 2,
+      result.plans.length > 0,
+      result.edits === result.plans.length * 2,
       result.report.includes('היסטוריה): 350'),
-    ]).toStrictEqual([350, 350, true, true, true]);
+    ]).toStrictEqual([350, 59, true, true, true]);
+  });
+
+  it('uses a stable partition when eligibility changes and rejects invalid slice options', () => {
+    const items = [230, 231, 232, 233, 234].map((mayaId) => ({ mayaId }));
+    const partition = { chunkIndex: 0, chunkCount: 2 };
+    const selected = selectChunk(items, partition);
+
+    expect(selected.map(({ mayaId }) => mayaId)).toStrictEqual([230, 232, 234]);
+    expect(selectChunk([{ mayaId: 229 }, ...items.slice(0, 1), ...items.slice(2)], partition))
+      .toStrictEqual(selected);
+    expect(() => selectChunk(items, { offset: -1 })).toThrow('Invalid offset/limit');
+    expect(() => selectChunk(items, { limit: 0 })).toThrow('Invalid offset/limit');
+  });
+
+  it('does not fetch or plan companies outside the assigned partition', async () => {
+    COMMONS_APPROVAL.approved = true;
+    const deps = makeDeps();
+    mockRunInputs(deps, { 230: 'בזק', 231: 'אחר' });
+    deps.fetchMaya.mockRejectedValue(new Error('Maya unavailable'))
+      .mockResolvedValueOnce({ id: 230, marketValue: 20_400_000, correctionDate: '2026-12-28' });
+    const result = await runMarketCapCharts(deps, { apply: true, chunkIndex: 0, chunkCount: 2 });
+
+    expect(result.eligible).toBe(2);
+    expect(result.plans.map(({ company: item }) => item.mayaId)).toStrictEqual([230]);
+    expect(deps.fetchMaya.mock.calls).toStrictEqual([[230]]);
+    expect(deps.commonsApi.info.mock.calls).toStrictEqual([[[dataPageTitle(230), chartPageTitle(230)]]]);
+    expect(result.edits).toBe(2);
+  });
+
+  it('limits a default apply invocation to 50 companies', async () => {
+    COMMONS_APPROVAL.approved = true;
+    const deps = makeDeps();
+    mockRunInputs(deps, Object.fromEntries(Array.from({ length: 60 }, (_, i) => [1000 + i, `חברה ${i}`])));
+    deps.heApi.getPage.mockResolvedValue({ missing: '' });
+    const result = await main({ apply: true }, undefined, deps);
+
+    expect(result).toMatchObject({
+      eligible: 60, planned: 50, edits: 100, failed: 0, deferred: 0,
+    });
+    expect(result.reportPage).toContain('/חברות 1–50');
+    expect(deps.fetchMaya).toHaveBeenCalledTimes(50);
+  });
+
+  it('publishes separate, accurate apply reports for successive partitions over shared state', async () => {
+    COMMONS_APPROVAL.approved = true;
+    const deps = makeDeps();
+    mockRunInputs(deps, { 230: 'בזק', 231: 'אחר' });
+    statefulCommons(deps, new Map(), 1);
+    deps.heApi.getPage.mockResolvedValue({ missing: '' });
+    const first = await main({ apply: true, chunkCount: 2 }, undefined, deps);
+    const second = await main({ apply: true, chunkIndex: 1, chunkCount: 2 }, undefined, deps);
+
+    expect([first, second]).toMatchObject([
+      { edits: 1, failed: 1, planned: 1 },
+      { edits: 2, failed: 0, planned: 1 },
+    ]);
+    expect([
+      first.report.includes('שגיאה || 1'),
+      first.report.includes('[[אחר]]'),
+      second.report.includes('הושלם || 2'),
+      second.report.includes('[[בזק]]'),
+    ]).toStrictEqual([true, false, true, false]);
+    expect(deps.heApi.create.mock.calls.map(([title]: any) => title))
+      .toStrictEqual([first.reportPage, second.reportPage]);
+    expect(first.reportPage).not.toBe(second.reportPage);
+
+    const retry = await main({ apply: true, chunkIndex: 0, chunkCount: 2 }, undefined, deps);
+
+    expect(retry).toMatchObject({ edits: 1, failed: 0, report: expect.stringContaining('הושלם || 1') });
+  });
+
+  it('uses the implicit single partition for an explicit zero chunk index', async () => {
+    COMMONS_APPROVAL.approved = true;
+    const deps = makeDeps();
+    mockRunInputs(deps, { 230: 'בזק' });
+    deps.heApi.getPage.mockResolvedValue({ missing: '' });
+    const result = await main({ apply: true, chunkIndex: 0 }, undefined, deps);
+
+    expect(result).toMatchObject({ edits: 2, reportPage: expect.stringContaining('/חלק 1 מתוך 1') });
+  });
+
+  it('reports deferred work in the handler response with its actual deadline', async () => {
+    COMMONS_APPROVAL.approved = true;
+    const deps = makeDeps();
+    mockRunInputs(deps, { 230: 'בזק' });
+    deps.heApi.getPage.mockResolvedValue({ missing: '' });
+    const result = await main({ apply: true, offset: 0, limit: 1 }, { getRemainingTimeInMillis: () => 80000 }, deps);
+
+    expect(result).toMatchObject({ deferred: 1, edits: 0, failed: 0 });
+    expect(result.report).toContain('נדחה עקב מגבלת זמן || 0');
+    expect(deps.commonsApi.create).not.toHaveBeenCalled();
+  });
+
+  it('returns a compact report-only Lambda response at realistic history size', async () => {
+    const deps = makeDeps();
+    const companiesData = Object.fromEntries(Array.from({ length: 284 }, (_, i) => [1000 + i, `חברה ${i}`]));
+    mockRunInputs(deps, companiesData);
+    const points = Array.from({ length: 250 }, (_, i): [string, number] => [
+      new Date(Date.UTC(2024, 0, 1 + i)).toISOString().slice(0, 10), 10,
+    ]);
+    const state = new Map<string, string>(Object.entries(companiesData).flatMap(([id, title]) => {
+      const item = { mayaId: Number(id), companyName: title, articleTitle: title };
+      return [
+        [dataPageTitle(item.mayaId), buildTabularData(item, points)],
+        [chartPageTitle(item.mayaId), buildChartDefinition(item)],
+      ];
+    }));
+    statefulCommons(deps, state);
+    const result = await main({ dryRun: true }, undefined, deps);
+
+    expect(result).toMatchObject({
+      eligible: 284, planned: 284, edits: 0, failed: 0,
+    });
+    expect(result.report).toContain('251');
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(200_000);
+    expect(result).not.toHaveProperty('plans');
   });
 
   it('guards Commons writes for Shabbat and reports the skip', async () => {
