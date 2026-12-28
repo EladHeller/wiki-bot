@@ -169,7 +169,7 @@ describe('wiki bot run history', () => {
 
     it('preserves section and summary text and recognizes only complete run markers', () => {
       const summary = '/* כותרת */  שינוי טקסט';
-      const stamped = addRunMarker(summary, runId, 'sapper-runs');
+      const stamped = addRunMarker(summary, runId, 'sapper-runs', site);
 
       expect([
         stamped,
@@ -178,18 +178,18 @@ describe('wiki bot run history', () => {
         summaryRunId(stamped),
         summaryRunId(undefined),
         summaryRunId(marker.slice(0, -1)),
-        addRunMarker('', runId, 'sapper-runs'),
+        addRunMarker('', runId, 'sapper-runs', site),
       ]).toStrictEqual([
         `${summary} · ${marker}`, summary, 'old summary', runId, undefined, undefined, marker,
       ]);
       expect(() => addRunMarker('', runId, 'invalid/wiki')).toThrow('RUN_HISTORY_TOOL_NAME');
 
-      const clipped = addRunMarker('🌊'.repeat(500), runId, 'sapper-runs');
+      const clipped = addRunMarker('🌊'.repeat(500), runId, 'sapper-runs', site);
 
       expect({
         length: [...clipped].length, suffix: clipped.endsWith(` · ${marker}`),
       }).toStrictEqual({ length: 500, suffix: true });
-      expect(addRunMarker(`/* ${'X'.repeat(500)} */ change`, runId, 'sapper-runs')).toBe(`change · ${marker}`);
+      expect(addRunMarker(`/* ${'X'.repeat(500)} */ change`, runId, 'sapper-runs', site)).toBe(`change · ${marker}`);
       expect(withoutRunMarker(addRunMarker('/* section */', runId, 'sapper-runs'))).toBe('/* section */');
     });
 
@@ -211,12 +211,30 @@ describe('wiki bot run history', () => {
       ]);
     });
 
-    it('stamps Wikidata writes with an English link without mutating the original parameters', async () => {
+    it.each([
+      ['he.wikipedia.org', 'פרטי הריצה'],
+      ['he.wiktionary.org', 'פרטי הריצה'],
+      ['he.wikisource.org', 'פרטי הריצה'],
+      ['commons.wikimedia.org', 'Run details'],
+      ['en.wikipedia.org', 'Run details'],
+      ['de.wikipedia.org', 'Run details'],
+      [undefined, 'Run details'],
+    ])('chooses the marker language for %s', (wiki, label) => {
+      const stamped = addRunMarker('Change', runId, 'sapper-runs', wiki);
+      expect(stamped).toBe(`Change · [[:toolforge:sapper-runs/run/${runId}|${label}]]`);
+      expect(summaryRunId(stamped)).toBe(runId);
+      expect(withoutRunMarker(stamped)).toBe('Change');
+    });
+
+    it.each([
+      ['www.wikidata.org', 'wbsetclaim'],
+      ['commons.wikimedia.org', 'edit'],
+    ])('stamps %s writes with an English link without mutating the original parameters', async (wiki, action) => {
       const summary = '/* wbsetclaim-update:2||1 */ Update elevation';
       const englishMarker = `[[:toolforge:sapper-runs/run/${runId}|Run details]]`;
       const result = await withRun(runId, () => {
-        const params = new URLSearchParams({ action: 'wbsetclaim', summary });
-        const request = trackWrite('https://www.wikidata.org/w/api.php', '', 'POST', params, wikiActor);
+        const params = new URLSearchParams({ action, summary });
+        const request = trackWrite(`https://${wiki}/w/api.php`, '', 'POST', params, wikiActor);
         return [request?.params.get('summary'), params.get('summary')];
       });
 
