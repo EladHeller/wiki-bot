@@ -47,7 +47,6 @@ const {
   applyPlans,
   COMMONS_APPROVAL,
   createMarketCapChartsDeps,
-  createSeedSeriesReader,
   main,
   planCompanies,
   readCompanies,
@@ -119,6 +118,7 @@ function mockRunInputs(deps: any, companiesData: Record<string, string>) {
   deps.heApi.info.mockResolvedValue([{ title: 'תבנית:שווי שוק חברה בורסאית/נתונים', lastrevid: 1 }]);
   deps.heApi.getArticleRevisions.mockImplementation(async function* revisions() {
     yield [{
+      revid: 1,
       slots: {
         main: {
           '*': templateContent({
@@ -733,42 +733,6 @@ describe('market cap charts reading and running', () => {
     expect(series.get(230)).toStrictEqual([['2024-02-29', 13.3], ['2026-12-25', 20.3]]);
   });
 
-  it('reuses history for an unchanged source revision and refreshes when it changes', async () => {
-    const deps = makeDeps();
-    mockRunInputs(deps, { 230: 'בזק' });
-    const read = createSeedSeriesReader();
-    const checkTime = jest.fn();
-    const first = await read(deps.heApi, checkTime);
-
-    await expect(read(deps.heApi, checkTime)).resolves.toBe(first);
-    expect(deps.heApi.getArticleRevisions).toHaveBeenCalledTimes(1);
-
-    deps.heApi.info.mockResolvedValue([{ lastrevid: 2 }]);
-    const second = await read(deps.heApi, checkTime);
-
-    expect([second !== first, second, deps.heApi.getArticleRevisions.mock.calls.length])
-      .toStrictEqual([true, first, 2]);
-
-    deps.heApi.info.mockResolvedValue([]);
-    await read(deps.heApi, checkTime);
-    await read(deps.heApi, checkTime);
-
-    expect(deps.heApi.getArticleRevisions).toHaveBeenCalledTimes(4);
-  });
-
-  it('stops reading revisions when time expires and does not reuse an incomplete cache', async () => {
-    const deps = makeDeps();
-    mockRunInputs(deps, { 230: 'בזק' });
-    const read = createSeedSeriesReader();
-    const checkTime = jest.fn();
-    checkTime.mockReturnValueOnce(undefined).mockReturnValueOnce(undefined)
-      .mockImplementationOnce(() => { throw new Error('deadline'); });
-
-    await expect(read(deps.heApi, checkTime)).rejects.toThrow('deadline');
-    await expect(read(deps.heApi, checkTime)).resolves.toBeInstanceOf(Map);
-    expect(deps.heApi.getArticleRevisions).toHaveBeenCalledTimes(2);
-  });
-
   it('stops planning Maya requests before the deadline and defers remaining companies', async () => {
     let remaining = 200_000;
     const deps = makeDeps({ remainingMs: () => remaining });
@@ -1100,6 +1064,13 @@ describe('market cap charts reading and running', () => {
     getMarketValueByIdMock.mockResolvedValue({ id: 230, marketValue: 20_400_000, correctionDate: '2026-12-28' });
     mockRunInputs({ heApi, commonsApi: heApi }, { 230: 'בזק' });
     await main({ dryRun: true });
+
+    process.env.MARKET_CAP_HISTORY_BUCKET = 'test-bucket';
+    try {
+      expect(createMarketCapChartsDeps().readHistory).toBeInstanceOf(Function);
+    } finally {
+      delete process.env.MARKET_CAP_HISTORY_BUCKET;
+    }
 
     expect(defaultDeps.heApi).toBe(heApi);
     expect(baseWikiApiMock).toHaveBeenCalledWith(expect.objectContaining({

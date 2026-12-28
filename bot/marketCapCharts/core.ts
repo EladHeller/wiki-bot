@@ -105,31 +105,37 @@ export function parseDataTemplateData(data: Record<string, string>): ParsedRevis
   return points.size ? { points } : null;
 }
 
+export type ParsedSeries = Map<number, Map<string, ParsedPoint>>;
+
+export function buildParsedSeries(
+  revisionsNewestFirst: ParsedRevision[],
+  series: ParsedSeries = new Map(),
+): ParsedSeries {
+  [...revisionsNewestFirst].reverse().forEach(({ points }) => {
+    points.forEach((point, mayaId) => {
+      const companyPoints = series.get(mayaId) ?? new Map<string, ParsedPoint>();
+      if (point.dated || !companyPoints.has(point.date)) {
+        companyPoints.set(point.date, point);
+      }
+      series.set(mayaId, companyPoints);
+    });
+  });
+  return series;
+}
+
+export function toMarketCapSeries(series: ParsedSeries): Map<number, MarketCapPoint[]> {
+  return new Map([...series.entries()].map(([mayaId, points]) => [
+    mayaId,
+    [...points.values()]
+      .map(({ date, value }): MarketCapPoint => [date, value])
+      .sort(([a], [b]) => a.localeCompare(b)),
+  ]));
+}
+
 export function buildSeriesByCompany(
   revisionsNewestFirst: ParsedRevision[],
 ): Map<number, MarketCapPoint[]> {
-  const byCompany = new Map<number, Map<string, number>>();
-  const datedDates = new Map<number, Set<string>>();
-  revisionsNewestFirst.forEach(({ points }) => {
-    points.forEach(({ date, value, dated }, mayaId) => {
-      const companyPoints = byCompany.get(mayaId) ?? new Map<string, number>();
-      const companyDatedDates = datedDates.get(mayaId) ?? new Set<string>();
-      if (dated) {
-        if (!companyDatedDates.has(date)) {
-          companyPoints.set(date, value);
-          companyDatedDates.add(date);
-        }
-      } else if (!companyDatedDates.has(date)) {
-        companyPoints.set(date, value);
-      }
-      byCompany.set(mayaId, companyPoints);
-      datedDates.set(mayaId, companyDatedDates);
-    });
-  });
-  return new Map([...byCompany.entries()].map(([mayaId, points]) => [
-    mayaId,
-    [...points.entries()].sort(([a], [b]) => a.localeCompare(b)),
-  ]));
+  return toMarketCapSeries(buildParsedSeries(revisionsNewestFirst));
 }
 
 export function oneYearBefore(isoDate: string): string {

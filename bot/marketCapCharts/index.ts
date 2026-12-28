@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { getMarketValueById, MayaMarketValue } from '../API/mayaMarketValue';
 import shabathProtectorDecorator from '../decorators/shabathProtector';
 import { runWithBotLogger } from '../decorators/botLoggerDecorator';
+import { createS3HistoryStore, createSeedSeriesReader, readSeedSeries } from './history';
 import { markRunFailed } from '../runHistory/identity';
 import { contentFromPage } from '../utilities';
 import { logger } from '../utilities/logger';
@@ -12,7 +13,6 @@ import WikiApi, { IWikiApi } from '../wiki/WikiApi';
 import {
   ApplyOutcome,
   buildChartDefinition,
-  buildSeriesByCompany,
   buildTabularData,
   chartPageTitle,
   Company,
@@ -24,7 +24,6 @@ import {
   eligibleCompanies,
   fillMissingPoints,
   formatReport,
-  MARKET_CAP_DATA_TEMPLATE,
   MarketCapPoint,
   MAYA_COMPANIES_TEMPLATE,
   MAYA_COMPANY_NAMES_TEMPLATE,
@@ -32,9 +31,7 @@ import {
   mayaValueToBillions,
   mergePoints,
   PageAction,
-  parseDataTemplateData,
   parseTabularPoints,
-  ParsedRevision,
 } from './core';
 
 const COMMONS_API_URL = 'https://commons.wikimedia.org/w/api.php';
@@ -98,50 +95,7 @@ export async function readCompanies(api: IWikiApi): Promise<Company[]> {
     .sort((a, b) => a.mayaId - b.mayaId);
 }
 
-export async function readSeedSeries(
-  api: IWikiApi,
-  checkTime: () => void = () => undefined,
-): Promise<Map<number, MarketCapPoint[]>> {
-  checkTime();
-  const parsed: ParsedRevision[] = [];
-  for await (const batch of api.getArticleRevisions(
-    MARKET_CAP_DATA_TEMPLATE,
-    500,
-    'ids|timestamp|content',
-  )) {
-    batch.forEach((revision) => {
-      const content = revision.slots?.main?.['*'] ?? '';
-      const data = getTemplateKeyValueData(
-        findTemplate(content, '#switch: {{{ID}}}', MARKET_CAP_DATA_TEMPLATE),
-      );
-      const revisionData = parseDataTemplateData(data);
-      if (revisionData) {
-        parsed.push(revisionData);
-      }
-    });
-    checkTime();
-  }
-  return buildSeriesByCompany(parsed);
-}
-
-export function createSeedSeriesReader() {
-  let cache: { revision: number; series: Map<number, MarketCapPoint[]> } | undefined;
-  return async (api: IWikiApi, checkTime: () => void) => {
-    checkTime();
-    const [info] = await api.info([MARKET_CAP_DATA_TEMPLATE]);
-    const revision = info?.lastrevid;
-    if (cache && cache.revision === revision) {
-      return cache.series;
-    }
-    const series = await readSeedSeries(api, checkTime);
-    if (revision != null) {
-      cache = { revision, series };
-    }
-    return series;
-  };
-}
-
-const warmHistoryReader = createSeedSeriesReader();
+export { createSeedSeriesReader, readSeedSeries };
 
 async function mayaPoint(
   deps: MarketCapChartsDeps,
@@ -494,9 +448,10 @@ export async function runMarketCapCharts(
 }
 
 export function createMarketCapChartsDeps(heApi?: IWikiApi): MarketCapChartsDeps {
+  const bucket = process.env.MARKET_CAP_HISTORY_BUCKET;
   return {
     heApi: heApi ?? WikiApi(BaseWikiApi({ timeoutMs: HTTP_TIMEOUT_MS })),
-    readHistory: heApi ? createSeedSeriesReader() : warmHistoryReader,
+    readHistory: createSeedSeriesReader(bucket ? createS3HistoryStore(bucket) : undefined),
     commonsApi: WikiApi(BaseWikiApi({
       baseUrl: COMMONS_API_URL,
       assertBot: COMMONS_APPROVAL.assertBot,

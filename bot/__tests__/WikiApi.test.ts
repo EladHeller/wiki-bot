@@ -253,6 +253,20 @@ describe('wiki API knowledge-expert lookups', () => {
     });
     expect(result.value).toStrictEqual([{ revid: 2 }]);
   });
+
+  it('bounds the source snapshot by revision IDs', async () => {
+    const base = BaseWikiApiMock();
+    base.continueQuery.mockImplementation(async function* query() { yield []; });
+    const api = WikiApi(base);
+
+    await api.getArticleRevisions('Page', 500, 'ids|content', {
+      startRevisionId: 20, endRevisionId: 10,
+    }).next();
+
+    expect(Object.fromEntries(new URLSearchParams(base.continueQuery.mock.calls[0][0]))).toMatchObject({
+      rvstartid: '20', rvendid: '10',
+    });
+  });
 });
 
 describe('wiki API template data batches', () => {

@@ -763,6 +763,15 @@ Resources:
       Handler: dist/marketCapCharts/index.main
       Policies:
         - !Ref RecordRunHistoryPolicy
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+                - s3:PutObject
+              Resource: !Sub "arn:${AWS::Partition}:s3:::${BucketCodeName}/cache/market-cap-charts-history-v1.json"
+      Environment:
+        Variables:
+          MARKET_CAP_HISTORY_BUCKET: !Ref BucketCodeName
       ReservedConcurrentExecutions: 1
       Events:
         SchedulePart1:
