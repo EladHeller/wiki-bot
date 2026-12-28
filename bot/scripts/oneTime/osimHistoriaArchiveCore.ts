@@ -15,6 +15,9 @@ export type ArchiveDecision = {
 };
 
 export type ArchiveEntry = { url: string; pages: string[]; decision: ArchiveDecision };
+export type PagePlan = { title: string; revid: number; before: string; after: string };
+
+const MIN_ARCHIVED_WORDS = 500;
 
 type PreviousEntry = {
   url: string;
@@ -179,4 +182,19 @@ export function replaceWithArchive(content: string, page: string, url: string, a
     offset = match.index + match[0].length;
   }
   return result + replaceDirectUrl(content.slice(offset), url, archive);
+}
+
+export function filterArchivePagePlans(plans: PagePlan[], decisions: ArchiveEntry[]): PagePlan[] {
+  const eligible = decisions.flatMap(({ url, pages, decision }) => {
+    const { status, target, reason } = decision;
+    const words = reason.match(/^Useful archived text \((\d+) words\); title: /);
+    return status === 'archive' && target && words && Number(words[1]) >= MIN_ARCHIVED_WORDS
+      ? [{ url, pages, target }] : [];
+  });
+  return plans.flatMap((plan) => {
+    const { title, before } = plan;
+    const after = eligible.filter(({ pages }) => pages.includes(title))
+      .reduce((content, { url, target }) => replaceWithArchive(content, title, url, target), before);
+    return before === after ? [] : [{ ...plan, after }];
+  });
 }

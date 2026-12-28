@@ -9,7 +9,7 @@ import {
   WaybackRequester, WaybackRateLimitError, createWaybackRequester, shouldInspectArchive, citationTitles, readableTarget,
 } from './osimHistoriaRepairCore';
 import {
-  ArchiveEntry, prepareArchiveEntries, inspectArchivedLink, replaceWithArchive,
+  ArchiveEntry, PagePlan, prepareArchiveEntries, inspectArchivedLink, replaceWithArchive, filterArchivePagePlans,
 } from './osimHistoriaArchiveCore';
 
 const ROOT = 'https://osimhistoria.com';
@@ -27,7 +27,6 @@ type Decision = {
   archive?: string;
   candidates?: string[];
 };
-type PagePlan = { title: string; revid: number; before: string; after: string };
 type Report = {
   complete: boolean;
   archiveMode: 'index-only' | 'inspect-content' | 'live-only' | 'archive-only';
@@ -408,15 +407,14 @@ async function scan(api: IWikiApi, inspectArchiveContent: boolean, previousRepor
   return report;
 }
 
-async function loadReport(file: string): Promise<Report> {
-  const report = JSON.parse(await fs.readFile(file, 'utf8')) as Report;
+async function loadReport<T extends Report = Report>(file: string): Promise<T> {
+  const report = JSON.parse(await fs.readFile(file, 'utf8')) as T;
   if (!report.complete) throw new Error('Scan did not finish; refusing to use incomplete report');
   return report;
 }
 
-async function applyReport(api: IWikiApi, file: string) {
-  const report = await loadReport(file);
-  for (const page of report.pages) {
+async function applyPagePlans(api: IWikiApi, pages: PagePlan[]) {
+  for (const page of pages) {
     const current = await api.articleContent(page.title);
     if (current.revid !== page.revid || current.content !== page.before) {
       console.warn('Skipping changed page:', page.title);
@@ -433,7 +431,7 @@ export default async function repairOsimHistoriaLinks(api: IWikiApi, apply = fal
     await scan(api, inspectArchiveContent);
     return;
   }
-  await applyReport(api, REPORT);
+  await applyPagePlans(api, (await loadReport(REPORT)).pages);
 }
 
 export async function repairRemainingOsimHistoriaLinks(api: IWikiApi, apply = false) {
@@ -441,7 +439,7 @@ export async function repairRemainingOsimHistoriaLinks(api: IWikiApi, apply = fa
     await scan(api, false, await loadReport(REPORT));
     return;
   }
-  await applyReport(api, REMAINING_REPORT);
+  await applyPagePlans(api, (await loadReport(REMAINING_REPORT)).pages);
 }
 
 async function loadArchiveCheckpoint(): Promise<ArchiveEntry[]> {
@@ -486,7 +484,8 @@ async function planArchiveChanges(api: IWikiApi, report: ArchiveReport) {
 
 export async function repairArchivedOsimHistoriaLinks(api: IWikiApi, apply = false) {
   if (apply) {
-    await applyReport(api, ARCHIVE_REPORT);
+    const report = await loadReport<ArchiveReport>(ARCHIVE_REPORT);
+    await applyPagePlans(api, filterArchivePagePlans(report.pages, report.decisions));
     return;
   }
   const source = await loadReport(REMAINING_REPORT);

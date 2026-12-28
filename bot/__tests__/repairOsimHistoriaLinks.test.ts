@@ -12,12 +12,13 @@ describe('repair Osim Historia links', () => {
   const old = 'https://www.osimhistoria.com/osimhistoria/oh_ep_230';
   const target = 'https://osimhistoria.com/podcast/עושים-היסטוריה-230/';
 
-  it.each(['GET', 'HEAD'])('constructs a valid HTTP %s request with the bot headers', (method) => {
+  it.each(['GET', 'HEAD'])('constructs a valid HTTP %s request with the repair headers', (method) => {
     const request = new Request(old, { method, headers: REPAIR_REQUEST_HEADERS });
 
     expect(request.headers.get('user-agent')).toBe(
-      'Sapper-bot (Hebrew Wikipedia link repair; https://he.wikipedia.org/wiki/User:Sapper-bot)',
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36',
     );
+    expect(request.headers.get('cookie')).toBeNull();
   });
 
   it.each([
