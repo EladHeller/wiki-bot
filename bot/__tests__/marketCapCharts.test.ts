@@ -8,6 +8,7 @@ import {
   chartPageTitle,
   Company,
   CompanySeries,
+  MarketCapPoint,
   correctionDateToIsoDate,
   dataPageTitle,
   eligibleCompanies,
@@ -16,6 +17,7 @@ import {
   hasYearOfHistory,
   mayaValueToBillions,
   mergePoints,
+  oneYearBefore,
   parseDataTemplateData,
   parseHebrewValueDate,
   parsePrettyMarketValue,
@@ -106,6 +108,13 @@ function templateContent(data: Record<string, string>) {
   return `{{#switch: {{{ID}}}\n${Object.entries(data).map(([k, v]) => `|${k}=${v}`).join('\n')}\n}}`;
 }
 
+function weeklyPoints(): MarketCapPoint[] {
+  return Array.from({ length: 53 }, (_, index) => [
+    new Date(Date.parse('2025-12-28') + index * 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+    10,
+  ]);
+}
+
 function mockRunInputs(deps: any, companiesData: Record<string, string>) {
   const contents: Record<string, string> = {
     'תבנית:חברות מאיה/נתונים': templateContent(companiesData),
@@ -115,21 +124,25 @@ function mockRunInputs(deps: any, companiesData: Record<string, string>) {
   deps.heApi.articleContent.mockImplementation(async (title: string) => ({
     content: contents[title] ?? '', revid: 1,
   }));
-  deps.heApi.info.mockResolvedValue([{ title: 'תבנית:שווי שוק חברה בורסאית/נתונים', lastrevid: 1 }]);
+  const points = weeklyPoints();
+  deps.heApi.info.mockResolvedValue([{ title: 'תבנית:שווי שוק חברה בורסאית/נתונים', lastrevid: points.length }]);
+  const values = Object.fromEntries(Object.keys(companiesData)
+    .filter((key) => /^\d+$/.test(key))
+    .map((key) => [key, '10 [[מיליארד]] [[שקל חדש|ש"ח]]']));
   deps.heApi.getArticleRevisions.mockImplementation(async function* revisions() {
-    yield [{
-      revid: 1,
+    yield points.map(([date], index) => ({
+      revid: index + 1,
       slots: {
         main: {
           '*': templateContent({
-            timestamp: '29 בפברואר 2024',
-            ...Object.fromEntries(Object.keys(companiesData)
-              .filter((key) => /^\d+$/.test(key))
-              .map((key) => [key, '10 [[מיליארד]] [[שקל חדש|ש"ח]]'])),
+            timestamp: new Date(date).toLocaleDateString('he-IL', {
+              day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC',
+            }),
+            ...values,
           }),
         },
       },
-    }];
+    })).reverse();
   });
   deps.commonsApi.info.mockImplementation(async (titles: string[]) => titles.map((title) => ({ title, missing: '' })));
 }
@@ -227,19 +240,44 @@ describe('market cap charts core', () => {
     expect(parseDataTemplateData({ timestamp: '8 בינואר 2026', 230: 'junk' })).toBeNull();
   });
 
-  it('requires at least one year of history', () => {
-    expect(hasYearOfHistory([['2025-12-27', 1]], '2026-12-27')).toBe(true);
-    expect(hasYearOfHistory([['2025-12-28', 1]], '2026-12-27')).toBe(false);
-    expect(hasYearOfHistory([], '2026-12-27')).toBe(false);
+  it('requires at least one year of history with gaps of at most seven days', () => {
+    const points = weeklyPoints();
 
+    expect(hasYearOfHistory(points, '2026-12-28')).toBe(true);
+    expect(hasYearOfHistory([...points].reverse(), '2026-12-28')).toBe(true);
+    expect(hasYearOfHistory(points.slice(1), '2026-12-28')).toBe(false);
+    expect(hasYearOfHistory(points.filter((_, index) => index !== 25), '2026-12-28')).toBe(false);
+    expect(hasYearOfHistory([points[0], points[52]], '2026-12-28')).toBe(false);
+  });
+
+  it('rejects an empty history', () => {
+    expect(hasYearOfHistory([], '2026-12-28')).toBe(false);
+  });
+
+  it('checks both edges of the recent year and ignores older gaps and future points', () => {
+    const points = weeklyPoints();
+
+    expect(hasYearOfHistory(points, '2027-01-03')).toBe(true);
+    expect(hasYearOfHistory(points, '2027-01-04')).toBe(false);
+    expect(hasYearOfHistory([...points, ['2027-01-05', 10]], '2027-01-04')).toBe(false);
+    expect(hasYearOfHistory([['2020-01-01', 10], ...points], '2026-12-28')).toBe(true);
+    expect(hasYearOfHistory([['2020-01-01', 10], ...points.slice(1)], '2026-12-28')).toBe(false);
+  });
+
+  it('uses the previous February 28 as the anniversary of leap day', () => {
+    expect(oneYearBefore('2024-02-29')).toBe('2023-02-28');
+    expect(oneYearBefore('2026-12-28')).toBe('2025-12-28');
+  });
+
+  it('only selects companies with continuous history', () => {
     const series = new Map([
-      [230, [['2024-02-29', 13.3]] as [string, number][]],
-      [2443, [['2026-11-13', 0.5]] as [string, number][]],
+      [230, weeklyPoints()],
+      [2443, [['2025-12-28', 0.5], ['2026-12-27', 1]] as MarketCapPoint[]],
     ]);
 
-    expect(eligibleCompanies([young, bezeq], series, '2026-12-27').map((c) => c.mayaId))
+    expect(eligibleCompanies([young, bezeq], series, '2026-12-28').map((c) => c.mayaId))
       .toStrictEqual([230]);
-    expect(eligibleCompanies([young], new Map(), '2026-12-27')).toStrictEqual([]);
+    expect(eligibleCompanies([young], new Map(), '2026-12-28')).toStrictEqual([]);
   });
 
   it('converts Maya thousands of ILS to billions', () => {
@@ -317,7 +355,7 @@ describe('market cap charts core', () => {
     const applied = formatReport([plan], '2026-12-28', true, 284);
 
     expect(applied).toContain('דוח ריצת');
-    expect(applied).toContain('חברות זכאיות (ערך בוויקיפדיה ושנה ומעלה של היסטוריה): 284');
+    expect(applied).toContain('חברות זכאיות (ערך בוויקיפדיה ושנה ומעלה של היסטוריה עם פערים של עד שבעה ימים): 284');
     expect(applied).toContain('[[בזק]]');
   });
 });
@@ -784,7 +822,23 @@ describe('market cap charts reading and running', () => {
     expect(result.eligible).toBe(2);
     expect(result.plans).toHaveLength(2);
     expect(result.edits).toBe(0);
-    expect(result.report).toContain('היסטוריה): 2');
+    expect(result.report).toContain('שבעה ימים): 2');
+  });
+
+  it('applies the same eligibility rule to history returned by a cache reader', async () => {
+    const readHistory = jest.fn(async () => new Map<number, MarketCapPoint[]>([
+      [230, weeklyPoints()],
+      [155, [['2025-12-28', 10], ['2026-12-27', 10]]],
+    ]));
+    const deps = makeDeps({ readHistory });
+    mockRunInputs(deps, { 230: 'בזק', 155: 'מנרב' });
+
+    const result = await runMarketCapCharts(deps);
+
+    expect(result.eligible).toBe(1);
+    expect(result.plans.map(({ company: item }) => item.mayaId)).toStrictEqual([230]);
+    expect(deps.heApi.getArticleRevisions).not.toHaveBeenCalled();
+    expect(deps.fetchMaya).toHaveBeenCalledTimes(1);
   });
 
   it('approved chunked apply covers growth beyond 300 across partitions', async () => {
@@ -830,7 +884,7 @@ describe('market cap charts reading and running', () => {
       result.plans.length,
       result.plans.length > 0,
       result.edits === result.plans.length * 2,
-      result.report.includes('היסטוריה): 350'),
+      result.report.includes('שבעה ימים): 350'),
     ]).toStrictEqual([350, 59, true, true, true]);
   });
 
@@ -988,7 +1042,7 @@ describe('market cap charts reading and running', () => {
     expect(result).toMatchObject({
       eligible: 284, planned: 284, edits: 0, failed: 0,
     });
-    expect(result.report).toContain('251');
+    expect(result.report).toContain('|| 304 ||');
     expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(200_000);
     expect(result).not.toHaveProperty('plans');
   });

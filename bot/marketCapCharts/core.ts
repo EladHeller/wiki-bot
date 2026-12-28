@@ -140,12 +140,24 @@ export function buildSeriesByCompany(
 
 export function oneYearBefore(isoDate: string): string {
   const date = new Date(`${isoDate}T00:00:00Z`);
+  const month = date.getUTCMonth();
   date.setUTCFullYear(date.getUTCFullYear() - 1);
+  if (date.getUTCMonth() !== month) {
+    date.setUTCDate(0);
+  }
   return date.toISOString().slice(0, 10);
 }
 
 export function hasYearOfHistory(points: MarketCapPoint[], todayIsoDate: string): boolean {
-  return points.length > 0 && points[0][0] <= oneYearBefore(todayIsoDate);
+  const start = oneYearBefore(todayIsoDate);
+  const dates = points.map(([date]) => date).filter((date) => date <= todayIsoDate).sort();
+  const startIndex = dates.findLastIndex((date) => date <= start);
+  if (startIndex < 0) {
+    return false;
+  }
+  const timestamps = [...dates.slice(startIndex), todayIsoDate].map((date) => Date.parse(date));
+  const maxGapMs = 7 * 24 * 60 * 60 * 1000;
+  return timestamps.slice(1).every((date, index) => date - timestamps[index] <= maxGapMs);
 }
 
 export function eligibleCompanies(
@@ -318,7 +330,7 @@ export function formatReport(
     `דוח ${applied ? 'ריצת' : 'תכנון'} גרפי שווי שוק, ${date}.`,
     applied ? 'הדוח מציג רק את החברות שנבחרו לריצה זו. עמודות התכנון אינן תוצאות הביצוע.' : 'הדוח מציג תכנון בלבד.',
     '',
-    `חברות זכאיות (ערך בוויקיפדיה ושנה ומעלה של היסטוריה): ${eligibleTotal}. `
+    `חברות זכאיות (ערך בוויקיפדיה ושנה ומעלה של היסטוריה עם פערים של עד שבעה ימים): ${eligibleTotal}. `
       + `חברות שנכללו בדוח: ${plans.length}. ליצירה: ${count('create')}, לעדכון: ${count('update')}, `
       + `ללא שינוי: ${count('unchanged')}, בלי ערך נוכחי ממאי"ה: ${count('skip-no-current-value')}, שגיאות תכנון: ${count('error')}, נדחו עקב מגבלת זמן: ${count('deferred')}.`,
     '',
