@@ -4,6 +4,7 @@ import {
 import { JSDOM } from 'jsdom';
 import {
   archiveReplayUrl, prepareArchiveEntries, archivedTextLength, inspectArchivedLink, replaceWithArchive, ArchiveDecision,
+  filterArchivePagePlans,
 } from '../scripts/oneTime/osimHistoriaArchiveCore';
 import { createWaybackRequester } from '../scripts/oneTime/osimHistoriaRepairCore';
 
@@ -251,5 +252,50 @@ describe('osim historia archive repair', () => {
 
   it('does not modify text with an invalid archive target', () => {
     expect(replaceWithArchive(original, 'ערך', original, 'invalid')).toBe(original);
+  });
+
+  it('rebuilds mixed page plans from the scanned revision with only archives of at least 500 words', () => {
+    const shortUrl = original.replace('178', '179');
+    const longUrl = original.replace('178', '180');
+    const shortArchive = archive.replace(original, shortUrl);
+    const longArchive = archive.replace(original, longUrl);
+    const before = `[${original} ראשון] [${shortUrl} שני] [${longUrl} שלישי]`;
+    const plan = {
+      title: 'ערך',
+      revid: 123,
+      before,
+      after: before.replace(original, archive).replace(shortUrl, shortArchive).replace(longUrl, longArchive),
+    };
+    const captures: [string, string, number, string[]][] = [
+      [original, archive, 500, ['ערך']],
+      [shortUrl, shortArchive, 499, ['ערך', 'ערך נוסף']],
+      [longUrl, longArchive, 501, ['ערך']],
+    ];
+    const decisions = captures.map(([url, target, words, pages]) => ({
+      url,
+      pages,
+      decision: {
+        status: 'archive' as const,
+        target,
+        reason: `Useful archived text (${words} words); title: ${title}`,
+      },
+    }));
+
+    expect(filterArchivePagePlans([plan, { ...plan, title: 'ערך נוסף' }], decisions)).toStrictEqual([
+      { ...plan, after: before.replace(original, archive).replace(longUrl, longArchive) },
+    ]);
+  });
+
+  it.each<ArchiveDecision>([
+    { status: 'archive', target: archive, reason: 'CDX indexes an audio capture; playback not tested' },
+    { status: 'archive', target: archive, reason: 'Title: Useful archived text (600 words); title: example' },
+    { status: 'archive', reason: 'Useful archived text (600 words); title: example' },
+    { status: 'unresolved', target: archive, reason: 'Useful archived text (600 words); title: example' },
+  ])('drops an edit without an approved archive and a recorded word count: %p', (decision) => {
+    const plan = {
+      title: 'ערך', revid: 123, before: original, after: archive,
+    };
+
+    expect(filterArchivePagePlans([plan], [{ url: original, pages: [plan.title], decision }])).toStrictEqual([]);
   });
 });
