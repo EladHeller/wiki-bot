@@ -183,7 +183,6 @@ function languageSelector(locale: Locale) {
   const options = supportedLanguages.map((language) => (
     `<a href="?lang=${language}${cursor}" lang="${language}" dir="auto"${locale.language === language ? ' aria-current="true"' : ''}>${languageName(language)}</a>`
   ));
-  options.push(`<a href="?lang=auto${cursor}">${locale.t('automatic')}</a>`);
   return `<nav class="language-selector" aria-label="${locale.t('language')}">${options.join('')}</nav>`;
 }
 

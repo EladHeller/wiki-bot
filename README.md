@@ -125,7 +125,7 @@ bots with recorded activity. The previous combined bot pages remain available as
 The index lists the newest runs first and loads older pages as the reader scrolls.
 The interface is available in English (the default) and Hebrew. It negotiates supported languages using
 `Accept-Language`; the language selector overrides the browser setting using a site-wide preference cookie.
-Selecting the browser default clears that cookie. Permanent run and bot URLs and pagination remain unchanged.
+Visiting `/runs?lang=auto` clears that cookie. Permanent run and bot URLs and pagination remain unchanged.
 Wiki-supplied titles and edit summaries are displayed in their original language.
 
 The deploy workflow discovers the existing public `eladheller.com` Route 53 zone and provisions the

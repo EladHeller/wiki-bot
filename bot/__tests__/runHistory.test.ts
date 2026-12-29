@@ -1383,6 +1383,9 @@ describe('wiki bot run history', () => {
       });
       expect(result.body).toContain(`<html lang="${language}" dir="${dir}">`);
       expect(result.body).toContain(`<h1>${heading}</h1>`);
+      expect(result.body).toContain('href="?lang=en"');
+      expect(result.body).toContain('href="?lang=he"');
+      expect(result.body).not.toContain('href="?lang=auto');
     });
 
     it('sets a site-wide preference without changing the permanent URL or cursor', async () => {
