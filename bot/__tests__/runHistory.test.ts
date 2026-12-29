@@ -1393,6 +1393,21 @@ describe('wiki bot run history', () => {
       expect(result.body).not.toContain('href="?lang=auto');
     });
 
+    it.each([
+      { event: indexEvent, section: '/runs' },
+      { event: botsEvent, section: '/bots' },
+      { event: urlEvent, section: '/runs' },
+    ])('highlights the current section for $event.rawPath', async ({ event, section }) => {
+      const response = await view(event);
+      const { window } = new JSDOM(response.body);
+      const nav = window.document.querySelector('.sections');
+
+      expect(nav?.querySelector('[aria-current="page"]')?.getAttribute('href')).toBe(section);
+      expect(nav?.querySelectorAll('a')).toHaveLength(2);
+
+      window.close();
+    });
+
     it('sets a site-wide preference without changing the permanent URL or cursor', async () => {
       const selected = await view({
         ...botEvent, queryStringParameters: { lang: 'en', cursor: indexCursor },
@@ -1427,7 +1442,9 @@ describe('wiki bot run history', () => {
 
       expect(english.body).toContain('<html lang="en" dir="ltr">');
       expect(hebrew.body).toContain('<html lang="he" dir="rtl">');
-      expect(english.body).toContain('href="/runs">All runs');
+      const { window } = new JSDOM(english.body);
+      expect(window.document.querySelector('.sections a[href="/runs"]')?.textContent).toBe('All runs');
+      window.close();
     });
 
     it('clears a language override and rejects unsupported choices and unsafe redirects', async () => {
@@ -1868,7 +1885,8 @@ describe('wiki bot run history', () => {
       const parts = [
         'Special:Diff/81',
         'Special:Redirect/logid/13',
-        `<h1>בוט ארכוב &amp; שיחות · ריצה ${runId}</h1>`,
+        '<h1>בוט ארכוב &amp; שיחות</h1>',
+        `<p class="run-id">ריצה ${runId}</p>`,
         '&lt;a href=&quot;unsafe&quot;&gt;&#39;&amp;&lt;/a&gt;',
         `href="/run/${runId}"`,
         'href="/runs"',
