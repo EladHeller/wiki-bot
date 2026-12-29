@@ -1401,11 +1401,12 @@ describe('wiki bot run history', () => {
       const response = await view(event);
       const { window } = new JSDOM(response.body);
       const nav = window.document.querySelector('.sections');
-
-      expect(nav?.querySelector('[aria-current="page"]')?.getAttribute('href')).toBe(section);
-      expect(nav?.querySelectorAll('a')).toHaveLength(2);
-
+      const selected = nav?.querySelector('[aria-current="page"]')?.getAttribute('href');
+      const links = nav?.querySelectorAll('a').length;
       window.close();
+
+      expect(selected).toBe(section);
+      expect(links).toBe(2);
     });
 
     it('distinguishes runs without actions from runs without recorded statistics', async () => {
@@ -1419,9 +1420,9 @@ describe('wiki bot run history', () => {
       const { window } = new JSDOM(response.body);
       const activity = [...window.document.querySelectorAll('.index-stats')].map((item) => item.textContent);
 
-      expect(activity).toStrictEqual(['ללא פעולות', '—']);
-
       window.close();
+
+      expect(activity).toStrictEqual(['ללא פעולות', '—']);
     });
 
     it('sets a site-wide preference without changing the permanent URL or cursor', async () => {
@@ -1456,11 +1457,13 @@ describe('wiki bot run history', () => {
         ...indexEvent, headers: { 'accept-language': 'en', cookie: 'other=1; wiki_run_lang=he' },
       });
 
+      const { window } = new JSDOM(english.body);
+      const label = window.document.querySelector('.sections a[href="/runs"]')?.textContent;
+      window.close();
+
       expect(english.body).toContain('<html lang="en" dir="ltr">');
       expect(hebrew.body).toContain('<html lang="he" dir="rtl">');
-      const { window } = new JSDOM(english.body);
-      expect(window.document.querySelector('.sections a[href="/runs"]')?.textContent).toBe('All runs');
-      window.close();
+      expect(label).toBe('All runs');
     });
 
     it('clears a language override and rejects unsupported choices and unsafe redirects', async () => {
