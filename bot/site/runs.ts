@@ -9,9 +9,10 @@ import { PublicAction, visibleActions } from '../runHistory/wiki';
 import { logger } from '../utilities/logger';
 import { actionIdentity, type Invocation, type RunStats } from '../runHistory/stats';
 
-const dateFormat = new Intl.DateTimeFormat('he-IL', {
-  dateStyle: 'medium', timeStyle: 'medium', timeZone: 'Asia/Jerusalem',
-});
+import {
+  createLocale, isLanguage, languageCookie, languageName, preferredLanguage, supportedLanguages,
+  type LanguageRequest, type Locale, type MessageKey,
+} from './runLocale';
 
 const escaped: Record<string, string> = {
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -30,7 +31,7 @@ const scrollScript = `(() => {
     if (loading) return;
     loading = true;
     observer.unobserve(link);
-    status.textContent = 'טוען עוד…';
+    status.textContent = status.dataset.loading;
     try {
       const response = await fetch(link.href);
       if (!response.ok) throw new Error('Cannot load more results');
@@ -55,7 +56,7 @@ const scrollScript = `(() => {
       }
       status.textContent = '';
     } catch {
-      status.textContent = 'הטעינה נכשלה. אפשר לנסות שוב דרך הקישור.';
+      status.textContent = status.dataset.error;
     } finally {
       loading = false;
     }
@@ -97,102 +98,109 @@ function renderSummary(summary: string, host: string, title: string): string {
   return parts.join('') + escapeHtml(summary.slice(from));
 }
 
-const number = (value: number) => value.toLocaleString('he-IL');
-const date = (timestamp: string) => dateFormat.format(new Date(timestamp));
-const signed = (value: number) => `${({ '-1': '−', 0: '', 1: '+' })[Math.sign(value)]}${number(Math.abs(value))}`;
-
-function listItem(action: PublicAction) {
+function listItem(locale: Locale, action: PublicAction) {
   const {
     kind, id, wiki, timestamp, title, label, summary, sizeDiff, estimated, size, minor, details,
   } = action;
   const host = `https://${escapeHtml(wiki)}/wiki/`;
   const target = kind === 'edit' ? `Special:Diff/${id}` : `Special:Redirect/logid/${id}`;
   const deltaColor = sizeDiff === undefined ? '' : ({ '-1': 'negative', 0: '', 1: 'positive' })[Math.sign(sizeDiff)];
-  const delta = sizeDiff === undefined ? '' : `<bdi class="delta ${deltaColor}" title="${estimated ? 'אומדן' : 'הפרש גודל בבתים'}">${estimated ? '≈' : ''}${signed(sizeDiff)}</bdi>`;
-  const detail = [renderSummary(summary, host, title), ...(details ?? []).map(escapeHtml)].filter(Boolean).join(' · ');
-  const pageLink = `<a href="${host}${encodeURIComponent(title.replaceAll(' ', '_'))}">לדף</a>`;
-  return `<li data-action-key="${escapeHtml(actionIdentity(action))}"><span>${escapeHtml(label)}${minor ? ' · משנית' : ''}</span><div class="action-main"><a class="action-title" href="${host}${target}">${escapeHtml(title)}</a> ${delta}</div>`
-    + `${detail ? `<div class="action-detail">${detail}</div>` : ''}<small>${pageLink} · <bdi>${escapeHtml(wiki)}</bdi> · <time datetime="${escapeHtml(timestamp)}">${date(timestamp)}</time>${size === undefined ? '' : ` · ${number(size)} בתים`}</small></li>`;
+  const delta = sizeDiff === undefined ? '' : `<bdi class="delta ${deltaColor}" title="${estimated ? locale.t('estimated') : locale.t('sizeDelta')}">${estimated ? '≈' : ''}${locale.signed(sizeDiff)}</bdi>`;
+  const detail = [renderSummary(summary, host, title), ...(details ?? []).map((value) => escapeHtml(locale.actionDetail(value)))].filter(Boolean).join(' · ');
+  const pageLink = `<a href="${host}${encodeURIComponent(title.replaceAll(' ', '_'))}">${locale.t('pageLink')}</a>`;
+  return `<li data-action-key="${escapeHtml(actionIdentity(action))}"><span>${escapeHtml(locale.actionLabel(label))}${minor ? ` · ${locale.t('minor')}` : ''}</span><div class="action-main"><a class="action-title" href="${host}${target}">${escapeHtml(title)}</a> ${delta}</div>`
+    + `${detail ? `<div class="action-detail">${detail}</div>` : ''}<small>${pageLink} · <bdi>${escapeHtml(wiki)}</bdi> · <time datetime="${escapeHtml(timestamp)}">${locale.date(timestamp)}</time>${size === undefined ? '' : ` · ${locale.quantity(size, 'bytes')}`}</small></li>`;
 }
 
-function counts(stats: RunStats, compact = false) {
-  const items: [string, number][] = [
-    ['עריכות', stats.edits], ['יצירות', stats.creations], ['הגנות', stats.protections],
-    ['ביטולי הגנה', stats.unprotections], ['מחיקות', stats.deletions],
-    ['העברות', stats.moves], ['פעולות יומן אחרות', stats.otherLogs],
+function counts(locale: Locale, stats: RunStats, compact = false) {
+  const items: [MessageKey, number][] = [
+    ['edits', stats.edits], ['creations', stats.creations], ['protections', stats.protections],
+    ['unprotections', stats.unprotections], ['deletions', stats.deletions],
+    ['moves', stats.moves], ['otherLogs', stats.otherLogs],
   ];
   return items.filter(([, value]) => value > 0).map(([label, value]) => (
-    compact ? `${number(value)} ${label}` : `<div><strong>${number(value)}</strong><span>${label}</span></div>`
+    compact ? locale.quantity(value, label) : `<div><strong>${locale.number(value)}</strong><span>${locale.t(label)}</span></div>`
   )).join(compact ? ' · ' : '');
 }
 
-function runListItem({
+function runListItem(locale: Locale, {
   id, startedAt, botName, stats,
 }: RunIndexEntry) {
-  const link = `<a href="/run/${encodeURIComponent(id)}">${escapeHtml(botName ?? `ריצה ${id}`)}</a>`;
-  return `<li>${link}<time datetime="${escapeHtml(startedAt)}">${date(startedAt)}</time>${stats ? `<small class="index-stats">${counts(stats, true)}</small>` : ''}</li>`;
+  const link = `<a href="/run/${encodeURIComponent(id)}">${escapeHtml(botName ?? `${locale.t('run')} ${id}`)}</a>`;
+  return `<li>${link}<time datetime="${escapeHtml(startedAt)}">${locale.date(startedAt)}</time>${stats ? `<small class="index-stats">${counts(locale, stats, true)}</small>` : ''}</li>`;
 }
 
-function duration(ms: number) {
+function duration(locale: Locale, ms: number) {
   const seconds = Math.max(0, Math.round(ms / 1000));
   const minutes = Math.floor(seconds / 60);
-  return `${minutes ? `${minutes} דק׳ ו־` : ''}${seconds % 60} שנ׳`;
+  return `${minutes ? `${minutes} ${locale.t('minutes')}` : ''}${seconds % 60} ${locale.t('seconds')}`;
 }
 
-function invocationList(invocations: Invocation[]) {
+function invocationList(locale: Locale, invocations: Invocation[]) {
   if (!invocations.length) return '';
   const completed = invocations.flatMap(({ finishedAt, startedAt }) => (
     finishedAt ? [{ finishedAt: Date.parse(finishedAt), startedAt: Date.parse(startedAt) }] : []
   ));
   const elapsed = completed.length === invocations.length
-    ? duration(Math.max(...completed.map(({ finishedAt }) => finishedAt)) - Date.parse(invocations[0].startedAt)) : '';
+    ? duration(locale, Math.max(...completed.map(({ finishedAt }) => finishedAt)) - Date.parse(invocations[0].startedAt)) : '';
   const active = completed.reduce((sum, item) => sum + item.finishedAt - item.startedAt, 0);
   const rows = invocations.map((item) => {
-    const status = { running: 'טרם תועד סיום', failed: 'נכשלה', completed: 'הסתיימה' }[item.status];
+    const status = { running: locale.t('running'), failed: locale.t('failed'), completed: locale.t('completed') }[item.status];
     const metrics = [
-      item.stats && (counts(item.stats, true) || 'ללא פעולות'),
-      item.apiRequests !== undefined && `${number(item.apiRequests)} קריאות API של לקוח הוויקי`,
-      item.failedWrites ? `${number(item.failedWrites)} פעולות כתיבה שנכשלו` : '',
-      item.noChanges ? `${number(item.noChanges)} ללא שינוי` : '',
-      item.historyFailures ? `${number(item.historyFailures)} תקלות תיעוד` : '',
+      item.stats && (counts(locale, item.stats, true) || locale.t('noActions')),
+      item.apiRequests !== undefined && locale.quantity(item.apiRequests, 'apiRequests'),
+      item.failedWrites ? locale.quantity(item.failedWrites, 'failedWrites') : '',
+      item.noChanges ? `${locale.number(item.noChanges)} ${locale.t('noChanges')}` : '',
+      item.historyFailures ? locale.quantity(item.historyFailures, 'historyFailures') : '',
     ].filter(Boolean).join(' · ');
-    return `<li><span>${status}</span><div>${date(item.startedAt)}${item.finishedAt ? ` · ${duration(Date.parse(item.finishedAt) - Date.parse(item.startedAt))}` : ''}</div>${metrics ? `<small>${metrics}</small>` : ''}</li>`;
+    return `<li><span>${status}</span><div>${locale.date(item.startedAt)}${item.finishedAt ? ` · ${duration(locale, Date.parse(item.finishedAt) - Date.parse(item.startedAt))}` : ''}</div>${metrics ? `<small>${metrics}</small>` : ''}</li>`;
   });
-  const timing = elapsed ? `<p>זמן שחלף: ${elapsed} · זמן עבודה מצטבר: ${duration(active)}</p>` : '';
-  return `<details class="invocations" ${invocations.length > 1 ? 'open' : ''}><summary>${number(invocations.length)} הפעלות מתועדות</summary>${timing}<ul>${rows.join('')}</ul></details>`;
+  const timing = elapsed ? `<p>${locale.t('elapsed')} ${elapsed} · ${locale.t('activeTime')} ${duration(locale, active)}</p>` : '';
+  return `<details class="invocations" ${invocations.length > 1 ? 'open' : ''}><summary>${locale.quantity(invocations.length, 'invocations')}</summary>${timing}<ul>${rows.join('')}</ul></details>`;
 }
 
-function renderStats(stats: RunStats, partial: boolean) {
+function renderStats(locale: Locale, stats: RunStats, partial: boolean) {
   const pages = stats.editsWithPage
-    ? `<p>${stats.editsWithPage === stats.edits ? '' : 'לפחות '}${number(stats.pages)} דפים ייחודיים שנערכו (${number(stats.editsWithPage)} מתוך ${number(stats.edits)} עריכות עם מזהה דף)</p>` : '';
+    ? `<p>${stats.editsWithPage === stats.edits ? '' : `${locale.t('atLeast')} `}${locale.quantity(stats.pages, 'uniquePages')} (${locale.number(stats.editsWithPage)} ${locale.t('outOf')} ${locale.quantity(stats.edits, 'editsWithPage')})</p>` : '';
   const bytes = stats.editsWithSize
-    ? `<p>שינוי בגודל: <bdi class="positive">+${number(stats.bytesAdded)}</bdi> · <bdi class="negative">−${number(stats.bytesRemoved)}</bdi> בתים (${number(stats.editsWithSize)} מתוך ${number(stats.edits)} עריכות${stats.estimatedSizes ? ', כולל אומדנים' : ''})</p>` : '';
-  return `<section class="run-summary"><h2>סיכום פעולות שתועדו</h2>${partial ? '<p>הריצה השתנתה במהלך החישוב. הסיכום עשוי להיות חלקי.</p>' : ''}<div class="metrics">${counts(stats)}</div>${pages}${bytes}</section>`;
+    ? `<p>${locale.t('sizeChange')} <bdi class="positive">+${locale.number(stats.bytesAdded)}</bdi> · <bdi class="negative">−${locale.number(stats.bytesRemoved)}</bdi> ${locale.t('bytes')} (${locale.number(stats.editsWithSize)} ${locale.t('outOf')} ${locale.quantity(stats.edits, 'edits')}${stats.estimatedSizes ? locale.t('includingEstimated') : ''})</p>` : '';
+  return `<section class="run-summary"><h2>${locale.t('summary')}</h2>${partial ? `<p>${locale.t('partial')}</p>` : ''}<div class="metrics">${counts(locale, stats)}</div>${pages}${bytes}</section>`;
 }
 
-async function runOverview(runId: string, tableName: string) {
+async function runOverview(locale: Locale, runId: string, tableName: string) {
   try {
     const invocations = await loadInvocations(runId, tableName);
     const { stats, partial } = await loadRunStats(runId, tableName);
-    return renderStats(stats, partial) + invocationList(invocations);
+    return renderStats(locale, stats, partial) + invocationList(locale, invocations);
   } catch (error) {
     logger.logWarning(`Could not load run summary: ${error}`);
-    return '<p>סיכום הריצה אינו זמין כרגע.</p>';
+    return `<p>${locale.t('summaryUnavailable')}</p>`;
   }
 }
 
-function page(statusCode: number, heading: string, content: string, infiniteScroll = false) {
+function languageSelector(locale: Locale) {
+  const cursor = locale.cursor === undefined ? '' : `&amp;cursor=${encodeURIComponent(locale.cursor)}`;
+  const options = supportedLanguages.map((language) => (
+    `<a href="?lang=${language}${cursor}" lang="${language}" dir="auto"${locale.language === language ? ' aria-current="true"' : ''}>${languageName(language)}</a>`
+  ));
+  options.push(`<a href="?lang=auto${cursor}">${locale.t('automatic')}</a>`);
+  return `<nav class="language-selector" aria-label="${locale.t('language')}">${options.join('')}</nav>`;
+}
+
+function page(locale: Locale, statusCode: number, heading: string, content: string, infiniteScroll = false) {
   const scrollPolicy = infiniteScroll ? `; script-src 'sha256-${scrollScriptHash}'; connect-src 'self'` : '';
   return {
     statusCode,
     headers: {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
+      'content-language': locale.language,
+      vary: 'Accept-Language, Cookie',
       'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'${scrollPolicy}`,
       'referrer-policy': 'no-referrer',
       'x-content-type-options': 'nosniff',
     },
-    body: `<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${heading} · Sapper-bot</title>
+    body: `<!doctype html><html lang="${locale.language}" dir="${locale.dir}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${heading} · Sapper-bot</title>
 <style>
 :root{color-scheme:light dark;font:100%/1.6 system-ui,sans-serif}
 body{margin:0}main{max-width:54rem;margin:auto;padding:2rem 1rem}h1{font-size:1.65rem;margin-top:0;overflow-wrap:anywhere}
@@ -208,11 +216,13 @@ li small,.action-detail{grid-column:2}a{overflow-wrap:anywhere}
 .invocations summary{cursor:pointer}.index-stats{grid-column:1/-1!important}nav{display:flex;flex-wrap:wrap;gap:.5rem 1.25rem;margin-block-start:1.25rem}
 #run-list li{grid-template-columns:minmax(0,1fr) auto}#run-list time{font-size:.9rem}
 #bot-list li{display:block}
-</style><main><h1>${heading}</h1>${content}</main>${infiniteScroll ? `<script>${scrollScript}</script>` : ''}</html>`,
+.language-selector{justify-content:flex-end;margin-block:0 .75rem;font-size:.9rem}
+.language-selector [aria-current]{font-weight:bold}
+</style><main>${languageSelector(locale)}<h1>${heading}</h1>${content}</main>${infiniteScroll ? `<script>${scrollScript}</script>` : ''}</html>`,
   };
 }
 
-function scrollResults({
+function scrollResults(locale: Locale, {
   id, items, emptyMessage, next, moreLabel, previousLink = '',
 }: {
   id: string;
@@ -226,56 +236,61 @@ function scrollResults({
   const empty = `<p data-scroll-empty${items.length ? ' hidden' : ''}>${emptyMessage}</p>`;
   const nextLink = next
     ? `<a id="load-more" rel="next" href="?cursor=${encodeURIComponent(next)}">${moreLabel}</a>` : '';
-  const status = nextLink ? '<p id="scroll-status" role="status"></p>' : '';
+  const status = nextLink ? `<p id="scroll-status" role="status" data-loading="${escapeHtml(locale.t('loading'))}" data-error="${escapeHtml(locale.t('loadFailed'))}"></p>` : '';
   const pagination = previousLink || nextLink ? `<nav>${previousLink}${nextLink}</nav>` : '';
   return `${results}${empty}${status}${pagination}`;
 }
 
-const botListLink = '<nav><a href="/bots">כל הבוטים</a></nav>';
-const legacyBotNames = new Map([
-  ['protect-templates-function', 'בוטי ההגנה — היסטוריה משותפת'],
-  ['delete-redirects-function', 'בוטי המחיקה — היסטוריה משותפת'],
-  ['kineret-level-function', 'מפלסי הכנרת וים המלח — היסטוריה משותפת'],
+const botListLink = (locale: Locale) => `<nav><a href="/bots">${locale.t('allBots')}</a></nav>`;
+const legacyBotNames = new Map<string, MessageKey>([
+  ['protect-templates-function', 'legacyProtection'],
+  ['delete-redirects-function', 'legacyDeletion'],
+  ['kineret-level-function', 'legacyLevels'],
 ]);
 
-async function showRunIndex(cursor: string | undefined, botId?: string) {
+function legacyBotName(locale: Locale, id: string | undefined) {
+  const key = id && legacyBotNames.get(id);
+  return key ? locale.t(key) : undefined;
+}
+
+async function showRunIndex(locale: Locale, cursor: string | undefined, botId?: string) {
   if (cursor !== undefined && !isRunId(indexCursorPattern.exec(cursor)?.[1])) {
-    return page(400, 'קישור דפדוף שגוי', '');
+    return page(locale, 400, locale.t('badCursor'), '');
   }
-  const heading = botId ? 'ריצות הבוט' : 'ריצות בוטים';
+  const heading = botId ? locale.t('botRuns') : locale.t('runs');
   try {
     const tableName = process.env.RUN_HISTORY_TABLE;
     if (!tableName) throw new Error('Missing RUN_HISTORY_TABLE');
     const { runs, next } = await loadRunIndex(cursor, tableName, botId);
     const botName = runs[0]?.botName;
-    if (botId && !cursor && !runs.length) return page(404, 'הבוט לא נמצא', botListLink);
-    const title = botId && botName ? escapeHtml(legacyBotNames.get(botId) ?? botName) : heading;
-    const items = runs.map((run) => runListItem(botId ? { ...run, botName: undefined } : run));
-    const results = scrollResults({
-      id: 'run-list', items, emptyMessage: 'אין ריצות להצגה.', next, moreLabel: 'ריצות קודמות',
+    if (botId && !cursor && !runs.length) return page(locale, 404, locale.t('botNotFound'), botListLink(locale));
+    const title = botId && botName ? escapeHtml(legacyBotName(locale, botId) ?? botName) : heading;
+    const items = runs.map((run) => runListItem(locale, botId ? { ...run, botName: undefined } : run));
+    const results = scrollResults(locale, {
+      id: 'run-list', items, emptyMessage: locale.t('noRuns'), next, moreLabel: locale.t('olderRuns'),
     });
-    return page(200, title, `${botListLink}${results}`, Boolean(next));
+    return page(locale, 200, title, `${botListLink(locale)}${results}`, Boolean(next));
   } catch (error) {
     logger.logError(error);
-    return page(503, heading, '<p>רשימת הריצות אינה זמינה כרגע. נסו לטעון את הדף שוב בהמשך.</p>');
+    return page(locale, 503, heading, `<p>${locale.t('runsUnavailable')}</p>`);
   }
 }
 
-async function showBotDirectory() {
-  const heading = 'כל הבוטים';
-  const navigation = '<nav><a href="/runs">ריצות אחרונות</a></nav>';
+async function showBotDirectory(locale: Locale) {
+  const heading = locale.t('allBots');
+  const navigation = `<nav><a href="/runs">${locale.t('recentRuns')}</a></nav>`;
   try {
     const tableName = process.env.RUN_HISTORY_TABLE;
     if (!tableName) throw new Error('Missing RUN_HISTORY_TABLE');
     const bots = await loadBotDirectory(tableName);
     const items = bots.map(({ id, botName }) => (
-      `<li><a href="/bots/${encodeURIComponent(id)}">${escapeHtml(legacyBotNames.get(id) ?? botName)}</a></li>`
+      `<li><a href="/bots/${encodeURIComponent(id)}">${escapeHtml(legacyBotName(locale, id) ?? botName)}</a></li>`
     ));
-    const content = items.length ? `<ul id="bot-list">${items.join('')}</ul>` : '<p>אין בוטים להצגה.</p>';
-    return page(200, heading, `${navigation}${content}`);
+    const content = items.length ? `<ul id="bot-list">${items.join('')}</ul>` : `<p>${locale.t('noBots')}</p>`;
+    return page(locale, 200, heading, `${navigation}${content}`);
   } catch (error) {
     logger.logError(error);
-    return page(503, heading, `${navigation}<p>רשימת הבוטים אינה זמינה כרגע.</p>`);
+    return page(locale, 503, heading, `${navigation}<p>${locale.t('botsUnavailable')}</p>`);
   }
 }
 
@@ -292,28 +307,44 @@ async function resolveRunBot(runId: string, actionBotName: string | undefined, t
 }
 
 // eslint-disable-next-line import/prefer-default-export
-export async function main(event: {
+export async function main(event: LanguageRequest & {
   rawPath?: string;
-  queryStringParameters?: { cursor?: string };
+  queryStringParameters?: { cursor?: string; lang?: string };
   requestContext?: { http?: { method: string } };
 }) {
+  const cursor = event.queryStringParameters?.cursor;
+  const locale = createLocale(preferredLanguage(event), cursor);
   if (event.requestContext?.http?.method !== 'GET') {
-    const result = page(405, 'הפעולה אינה זמינה', '');
+    const result = page(locale, 405, locale.t('methodUnavailable'), '');
     return { ...result, headers: { ...result.headers, allow: 'GET' } };
   }
-  const cursor = event.queryStringParameters?.cursor;
+  const selected = event.queryStringParameters?.lang;
+  const rawPath = event.rawPath ?? '';
+  // Restrict the redirect to local paths; never reflect a protocol-relative URL.
+  if ((selected === 'auto' || isLanguage(selected)) && /^\/(?!\/)[a-zA-Z0-9/_-]*$/.test(rawPath)) {
+    const path = rawPath === '/' ? '/runs' : rawPath;
+    const location = cursor === undefined ? path : `${path}?cursor=${encodeURIComponent(cursor)}`;
+    const preference = selected === 'auto' ? '' : selected;
+    const maxAge = selected === 'auto' ? 0 : 31536000;
+    return {
+      statusCode: 303,
+      headers: { location, 'cache-control': 'no-store' },
+      cookies: [`${languageCookie}=${preference}; Path=/; Max-Age=${maxAge}; Secure; HttpOnly; SameSite=Lax`],
+      body: '',
+    };
+  }
   if (event.rawPath === '/') {
     const location = cursor === undefined ? '/runs' : `/runs?cursor=${encodeURIComponent(cursor)}`;
     return { statusCode: 302, headers: { location, 'cache-control': 'no-store' }, body: '' };
   }
-  if (event.rawPath === '/runs' || event.rawPath === '/runs/') return showRunIndex(cursor);
-  if (event.rawPath === '/bots' || event.rawPath === '/bots/') return showBotDirectory();
+  if (event.rawPath === '/runs' || event.rawPath === '/runs/') return showRunIndex(locale, cursor);
+  if (event.rawPath === '/bots' || event.rawPath === '/bots/') return showBotDirectory(locale);
   const bot = /^\/bots\/([^/]+)\/?$/.exec(event.rawPath ?? '');
-  if (bot) return isBotId(bot[1]) ? showRunIndex(cursor, bot[1]) : page(404, 'הבוט לא נמצא', botListLink);
+  if (bot) return isBotId(bot[1]) ? showRunIndex(locale, cursor, bot[1]) : page(locale, 404, locale.t('botNotFound'), botListLink(locale));
   const runId = /^\/run\/([^/]+)\/?$/.exec(event.rawPath ?? '')?.[1];
-  if (!isRunId(runId)) return page(404, 'הריצה לא נמצאה', '<p>פתחו את קישור הריצה מתוך תקציר העריכה.</p>');
-  if (cursor !== undefined && !isActionCursor(cursor)) return page(400, 'קישור דפדוף שגוי', '');
-  const heading = `ריצה ${runId}`;
+  if (!isRunId(runId)) return page(locale, 404, locale.t('runNotFound'), `<p>${locale.t('openRunLink')}</p>`);
+  if (cursor !== undefined && !isActionCursor(cursor)) return page(locale, 400, locale.t('badCursor'), '');
+  const heading = `${locale.t('run')} ${runId}`;
   const tableName = process.env.RUN_HISTORY_TABLE;
   try {
     if (!tableName) throw new Error('Missing RUN_HISTORY_TABLE');
@@ -322,25 +353,25 @@ export async function main(event: {
     } = await loadPublicActions(runId, cursor, tableName, visibleActions);
     const [{ botId, botName, executionId }, overview] = await Promise.all([
       resolveRunBot(runId, actionBotName, tableName),
-      cursor === undefined ? runOverview(runId, tableName) : '',
+      cursor === undefined ? runOverview(locale, runId, tableName) : '',
     ]);
-    const botLink = isBotId(botId) ? `<a href="/bots/${encodeURIComponent(botId)}">ריצות הבוט</a>` : '';
-    const navigation = `<nav>${botLink}<a href="/runs">כל הריצות</a></nav>`;
-    const results = scrollResults({
+    const botLink = isBotId(botId) ? `<a href="/bots/${encodeURIComponent(botId)}">${locale.t('botRuns')}</a>` : '';
+    const navigation = `<nav>${botLink}<a href="/runs">${locale.t('allRuns')}</a></nav>`;
+    const results = scrollResults(locale, {
       id: 'action-list',
-      items: visible.map(listItem),
-      emptyMessage: 'אין פעולות זמינות להצגה. פעולות עשויות להופיע בהמשך הריצה.',
+      items: visible.map((action) => listItem(locale, action)),
+      emptyMessage: locale.t('noVisibleActions'),
       next,
-      moreLabel: 'עוד פעולות',
-      previousLink: cursor ? `<a href="/run/${runId}">לראש הרשימה</a>` : undefined,
+      moreLabel: locale.t('moreActions'),
+      previousLink: cursor ? `<a href="/run/${runId}">${locale.t('top')}</a>` : undefined,
     });
-    const name = (botId && legacyBotNames.get(botId)) || botName;
+    const name = (botId && legacyBotName(locale, botId)) || botName;
     const title = name ? `${escapeHtml(name)} · ${heading}` : heading;
-    const execution = isRunId(executionId) ? `<p>מזהה הפעלה משותפת: <bdi>${escapeHtml(executionId)}</bdi></p>` : '';
-    const missing = missingCount ? '<p id="missing-actions">חלק מהפעולות שתועדו בריצה אינן זמינות להצגה.</p>' : '';
-    return page(200, title, `${navigation}${execution}${overview}${missing}${results}`, Boolean(next));
+    const execution = isRunId(executionId) ? `<p>${locale.t('sharedExecution')} <bdi>${escapeHtml(executionId)}</bdi></p>` : '';
+    const missing = missingCount ? `<p id="missing-actions">${locale.t('missingActions')}</p>` : '';
+    return page(locale, 200, title, `${navigation}${execution}${overview}${missing}${results}`, Boolean(next));
   } catch (error) {
     logger.logError(error);
-    return page(503, heading, '<p>רשימת הפעולות אינה זמינה כרגע. נסו לטעון את הדף שוב בהמשך.</p>');
+    return page(locale, 503, heading, `<p>${locale.t('actionsUnavailable')}</p>`);
   }
 }

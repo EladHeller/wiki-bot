@@ -123,10 +123,15 @@ The bot directory is served at `/bots`. Each bot's recorded runs have a permanen
 using a stable logical bot ID when configured, otherwise the lowercase Lambda function name. The directory lists
 bots with recorded activity. The previous combined bot pages remain available as shared historical records.
 The index lists the newest runs first and loads older pages as the reader scrolls.
+The interface is available in English (the default) and Hebrew. It negotiates supported languages using
+`Accept-Language`; the language selector overrides the browser setting using a site-wide preference cookie.
+Selecting the browser default clears that cookie. Permanent run and bot URLs and pagination remain unchanged.
+Wiki-supplied titles and edit summaries are displayed in their original language.
 
 The deploy workflow discovers the existing public `eladheller.com` Route 53 zone and provisions the
 site's DNS-validated ACM certificate and CloudFront aliases. CloudFront uses the existing Lambda URL
-and forwards pagination cursors without caching run history. The Lambda caches public action details in DynamoDB after their first successful lookup.
+and forwards pagination cursors, language selection, the `Accept-Language` header and the language
+preference cookie without caching run history. The Lambda caches public action details in DynamoDB after their first successful lookup.
 
 To make run pages reachable from MediaWiki edit summaries, create one Toolforge
 tool and run its [shared HTTP redirect container](https://wikitech.wikimedia.org/wiki/Tool:Containers#Redirect_container).
