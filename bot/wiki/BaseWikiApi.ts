@@ -28,6 +28,16 @@ const RETRY_CODES = ['read ETIMEDOUT', 'read ECONNRESET'];
 const MAXLAG_SECONDS = 5;
 const MAXLAG_MAX_RETRIES = 3;
 const MAXLAG_DELAY_BUDGET_MS = 60_000;
+const FINALIZATION_RESERVE_MS = 5_000;
+const RETRY_REQUEST_BUDGET_MS = 5_000;
+
+function remainingRequestTimeMs() {
+  return (currentRun()?.deadlineMs ?? Infinity) - Date.now() - FINALIZATION_RESERVE_MS;
+}
+
+function hasRetryTime(delayMs: number) {
+  return remainingRequestTimeMs() >= delayMs + RETRY_REQUEST_BUDGET_MS;
+}
 
 function withMaxlag(path: string, method?: string, data?: Record<string, any>) {
   if (method?.toUpperCase() !== 'POST') {
@@ -45,7 +55,7 @@ function maxlagDelayMs(retryAfter: string | undefined, retryCount: number, waite
   const delay = Number.isFinite(seconds) && seconds > 0
     ? seconds * 1000
     : MAXLAG_SECONDS * 1000 * (2 ** retryCount);
-  return waitedMs + delay <= MAXLAG_DELAY_BUDGET_MS ? delay : null;
+  return waitedMs + delay <= MAXLAG_DELAY_BUDGET_MS && hasRetryTime(delay) ? delay : null;
 }
 
 function isMaxlagError(error: any, status?: number, retryAfter?: string) {
@@ -117,6 +127,10 @@ export default function BaseWikiApi(apiConfig: Partial<WikiApiConfig>): IBaseWik
     maxlagRetryCount = 0,
     maxlagWaitedMs = 0,
   ): Promise<any> {
+    const { hostname, searchParams } = new URL(config.baseUrl + path);
+    const action = (data instanceof URLSearchParams ? data.get('action') : data?.action)
+      ?? searchParams.get('action') ?? 'unknown';
+    const operation = `${hostname} ${action}`;
     let tracked: ReturnType<typeof trackWrite>;
     const writer = currentRun()?.writer;
     try {
@@ -130,6 +144,15 @@ export default function BaseWikiApi(apiConfig: Partial<WikiApiConfig>): IBaseWik
       };
       tracked = trackWrite(config.baseUrl, path, method, data, getUsername);
       if (data) queryDetails.data = tracked?.params ?? data;
+      if (retryCount || maxlagRetryCount) {
+        const remainingMs = remainingRequestTimeMs();
+        if (remainingMs < RETRY_REQUEST_BUDGET_MS) {
+          throw new Error(`Insufficient invocation time for retry: ${operation}`);
+        }
+        if (Number.isFinite(remainingMs)) {
+          queryDetails.signal = AbortSignal.timeout(Math.floor(remainingMs));
+        }
+      }
 
       writer?.requested();
       const result = await client(queryDetails);
@@ -139,12 +162,12 @@ export default function BaseWikiApi(apiConfig: Partial<WikiApiConfig>): IBaseWik
           ? maxlagDelayMs(result.headers?.['retry-after'], maxlagRetryCount, maxlagWaitedMs)
           : null;
         if (delay != null) {
-          console.log(`maxlag, retrying ${maxlagRetryCount + 1} time`);
+          console.log(`maxlag, retrying ${maxlagRetryCount + 1} time: ${operation}, waiting ${delay} ms, API ${result.data.error.code}`);
           await new Promise((resolve) => { setTimeout(resolve, delay); });
           return request(path, method, data, retryCount, maxlagRetryCount + 1, maxlagWaitedMs + delay);
         }
         if (isMaxlagError(result.data.error)) {
-          logger.logError(`maxlag delay budget exceeded: ${JSON.stringify(result.data.error)}`);
+          logger.logError(`maxlag delay budget exceeded: ${operation}, remaining request time ${remainingRequestTimeMs()} ms, ${JSON.stringify(result.data.error)}`);
         }
         logger.logError(JSON.stringify(result.data.error, null, 2));
         throw new Error(`Failed to ${method?.toUpperCase() === 'GET' ? 'get data' : 'perform action'}`);
@@ -162,15 +185,15 @@ export default function BaseWikiApi(apiConfig: Partial<WikiApiConfig>): IBaseWik
         ? maxlagDelayMs(retryAfter, maxlagRetryCount, maxlagWaitedMs)
         : null;
       if (delay != null) {
-        console.log(`maxlag, retrying ${maxlagRetryCount + 1} time`);
+        console.log(`maxlag, retrying ${maxlagRetryCount + 1} time: ${operation}, waiting ${delay} ms, HTTP ${e.response?.status}, API ${e.response?.data?.error?.code}`);
         await new Promise((resolve) => { setTimeout(resolve, delay); });
         return request(path, method, data, retryCount, maxlagRetryCount + 1, maxlagWaitedMs + delay);
       }
       if (isMaxlagError(e.response?.data?.error, e.response?.status, retryAfter)) {
-        logger.logError(`maxlag delay budget exceeded: ${JSON.stringify(e.response?.data?.error)}`);
+        logger.logError(`maxlag delay budget exceeded: ${operation}, remaining request time ${remainingRequestTimeMs()} ms, HTTP ${e.response?.status}, ${JSON.stringify(e.response?.data?.error)}`);
       }
-      if (RETRY_CODES.includes(e.message) && retryCount < 3) {
-        console.log(`retrying ${retryCount + 1} time`);
+      if (RETRY_CODES.includes(e.message) && retryCount < 3 && hasRetryTime(500)) {
+        console.log(`retrying ${retryCount + 1} time: ${operation}, waiting 500 ms, ${e.message}`);
         await new Promise((resolve) => { setTimeout(resolve, 500); });
         return request(path, method, data, retryCount + 1, maxlagRetryCount, maxlagWaitedMs);
       }
