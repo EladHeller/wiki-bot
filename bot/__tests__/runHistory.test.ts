@@ -1379,6 +1379,19 @@ describe('wiki bot run history', () => {
       expect(dynamoSend).not.toHaveBeenCalled();
     });
 
+    it('redirects a language choice on the root path to the canonical runs index', async () => {
+      const selected = await view({
+        ...indexEvent, rawPath: '/', queryStringParameters: { lang: 'he' },
+      });
+
+      expect(selected).toMatchObject({
+        statusCode: 303,
+        headers: { location: '/runs' },
+        cookies: ['wiki_run_lang=he; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax'],
+      });
+      expect(dynamoSend).not.toHaveBeenCalled();
+    });
+
     it('uses the preference cookie across permanent paths', async () => {
       const english = await view({ ...urlEvent, cookies: ['wiki_run_lang=en'] });
       const hebrew = await view({
