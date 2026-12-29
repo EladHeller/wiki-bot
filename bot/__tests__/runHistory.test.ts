@@ -1408,6 +1408,22 @@ describe('wiki bot run history', () => {
       window.close();
     });
 
+    it('distinguishes runs without actions from runs without recorded statistics', async () => {
+      dynamoSend.mockResolvedValueOnce({
+        Items: [
+          { action: { S: indexCursor }, stats: { S: JSON.stringify(summarize([])) } },
+          { action: { S: `${indexCursor}-older` } },
+        ],
+      });
+      const response = await view(indexEvent);
+      const { window } = new JSDOM(response.body);
+      const activity = [...window.document.querySelectorAll('.index-stats')].map((item) => item.textContent);
+
+      expect(activity).toStrictEqual(['ללא פעולות', '—']);
+
+      window.close();
+    });
+
     it('sets a site-wide preference without changing the permanent URL or cursor', async () => {
       const selected = await view({
         ...botEvent, queryStringParameters: { lang: 'en', cursor: indexCursor },
