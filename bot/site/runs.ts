@@ -13,6 +13,7 @@ import {
   createLocale, isLanguage, languageCookie, languageName, preferredLanguage, supportedLanguages,
   type LanguageRequest, type Locale, type MessageKey,
 } from './runLocale';
+import runStyles from './runStyles';
 
 const escaped: Record<string, string> = {
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -108,8 +109,8 @@ function listItem(locale: Locale, action: PublicAction) {
   const delta = sizeDiff === undefined ? '' : `<bdi class="delta ${deltaColor}" title="${estimated ? locale.t('estimated') : locale.t('sizeDelta')}">${estimated ? '≈' : ''}${locale.signed(sizeDiff)}</bdi>`;
   const detail = [renderSummary(summary, host, title), ...(details ?? []).map((value) => escapeHtml(locale.actionDetail(value)))].filter(Boolean).join(' · ');
   const pageLink = `<a href="${host}${encodeURIComponent(title.replaceAll(' ', '_'))}">${locale.t('pageLink')}</a>`;
-  return `<li data-action-key="${escapeHtml(actionIdentity(action))}"><span>${escapeHtml(locale.actionLabel(label))}${minor ? ` · ${locale.t('minor')}` : ''}</span><div class="action-main"><a class="action-title" href="${host}${target}">${escapeHtml(title)}</a> ${delta}</div>`
-    + `${detail ? `<div class="action-detail">${detail}</div>` : ''}<small>${pageLink} · <bdi>${escapeHtml(wiki)}</bdi> · <time datetime="${escapeHtml(timestamp)}">${locale.date(timestamp)}</time>${size === undefined ? '' : ` · ${locale.quantity(size, 'bytes')}`}</small></li>`;
+  return `<li data-action-key="${escapeHtml(actionIdentity(action))}"><span>${escapeHtml(locale.actionLabel(label))}${minor ? ` · ${locale.t('minor')}` : ''}</span><div class="action-main"><a class="action-title" dir="auto" href="${host}${target}">${escapeHtml(title)}</a> ${delta}</div>`
+    + `${detail ? `<div class="action-detail" dir="auto">${detail}</div>` : ''}<small>${pageLink} · <bdi>${escapeHtml(wiki)}</bdi> · <time datetime="${escapeHtml(timestamp)}">${locale.date(timestamp)}</time>${size === undefined ? '' : ` · ${locale.quantity(size, 'bytes')}`}</small></li>`;
 }
 
 function counts(locale: Locale, stats: RunStats, compact = false) {
@@ -127,7 +128,8 @@ function runListItem(locale: Locale, {
   id, startedAt, botName, stats,
 }: RunIndexEntry) {
   const link = `<a href="/run/${encodeURIComponent(id)}">${escapeHtml(botName ?? `${locale.t('run')} ${id}`)}</a>`;
-  return `<li>${link}<time datetime="${escapeHtml(startedAt)}">${locale.date(startedAt)}</time>${stats ? `<small class="index-stats">${counts(locale, stats, true)}</small>` : ''}</li>`;
+  const activity = stats ? counts(locale, stats, true) || locale.t('noActions') : '—';
+  return `<li>${link}<small class="index-stats">${activity}</small><time datetime="${escapeHtml(startedAt)}">${locale.date(startedAt)}</time></li>`;
 }
 
 function duration(locale: Locale, ms: number) {
@@ -153,7 +155,7 @@ function invocationList(locale: Locale, invocations: Invocation[]) {
       item.noChanges ? `${locale.number(item.noChanges)} ${locale.t('noChanges')}` : '',
       item.historyFailures ? locale.quantity(item.historyFailures, 'historyFailures') : '',
     ].filter(Boolean).join(' · ');
-    return `<li><span>${status}</span><div>${locale.date(item.startedAt)}${item.finishedAt ? ` · ${duration(locale, Date.parse(item.finishedAt) - Date.parse(item.startedAt))}` : ''}</div>${metrics ? `<small>${metrics}</small>` : ''}</li>`;
+    return `<li><span class="${escapeHtml(item.status)}">${status}</span><div>${locale.date(item.startedAt)}${item.finishedAt ? ` · ${duration(locale, Date.parse(item.finishedAt) - Date.parse(item.startedAt))}` : ''}</div>${metrics ? `<small>${metrics}</small>` : ''}</li>`;
   });
   const timing = elapsed ? `<p>${locale.t('elapsed')} ${elapsed} · ${locale.t('activeTime')} ${duration(locale, active)}</p>` : '';
   return `<details class="invocations" ${invocations.length > 1 ? 'open' : ''}><summary>${locale.quantity(invocations.length, 'invocations')}</summary>${timing}<ul>${rows.join('')}</ul></details>`;
@@ -186,7 +188,38 @@ function languageSelector(locale: Locale) {
   return `<nav class="language-selector" aria-label="${locale.t('language')}">${options.join('')}</nav>`;
 }
 
-function page(locale: Locale, statusCode: number, heading: string, content: string, infiniteScroll = false) {
+type PageOptions = {
+  infiniteScroll?: boolean;
+  section?: 'runs' | 'bots';
+  subtitle?: string;
+  botLink?: string;
+};
+
+function siteHeader(locale: Locale, section: PageOptions['section']) {
+  const brand = `<a class="brand" href="/runs" dir="ltr">
+    <svg viewBox="0 0 32 32" width="36" height="36" aria-hidden="true">
+      <rect width="32" height="32" rx="9" fill="currentColor"/>
+      <g fill="none" stroke="white" stroke-width="2" stroke-linecap="round">
+        <rect x="7" y="11" width="18" height="13" rx="4"/>
+        <path d="M16 11V7M12.5 16.5v2m7-2v2M4.5 16v3m23-3v3"/>
+      </g>
+      <circle cx="16" cy="6.5" r="1.7" fill="white"/>
+    </svg>Sapper-bot</a>`;
+  const pulse = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-9 5 18 3-9h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>';
+  const grid = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
+  const navigation = `<nav class="sections">
+    <a${section === 'runs' ? ' aria-current="page"' : ''} href="/runs">${pulse}${locale.t('allRuns')}</a>
+    <a${section === 'bots' ? ' aria-current="page"' : ''} href="/bots">${grid}${locale.t('allBots')}</a>
+  </nav>`;
+  return `<header><div class="wrap">${brand}${navigation}${languageSelector(locale)}</div></header>`;
+}
+
+function page(locale: Locale, statusCode: number, heading: string, content: string, {
+  infiniteScroll = false, section, subtitle, botLink,
+}: PageOptions = {}) {
+  const title = subtitle ? `${heading} · ${subtitle}` : heading;
+  const info = subtitle ? `<p class="run-id">${subtitle}</p>` : '';
+  const toolbar = botLink ? `<nav class="bot-link">${botLink}</nav>` : '';
   const scrollPolicy = infiniteScroll ? `; script-src 'sha256-${scrollScriptHash}'; connect-src 'self'` : '';
   return {
     statusCode,
@@ -199,25 +232,10 @@ function page(locale: Locale, statusCode: number, heading: string, content: stri
       'referrer-policy': 'no-referrer',
       'x-content-type-options': 'nosniff',
     },
-    body: `<!doctype html><html lang="${locale.language}" dir="${locale.dir}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${heading} · Sapper-bot</title>
-<style>
-:root{color-scheme:light dark;font:100%/1.6 system-ui,sans-serif}
-body{margin:0}main{max-width:54rem;margin:auto;padding:2rem 1rem}h1{font-size:1.65rem;margin-top:0;overflow-wrap:anywhere}
-ul{padding:0;list-style:none}li{display:grid;grid-template-columns:7rem 1fr;gap:.15rem 1rem;padding:.7rem 0;border-block-end:1px solid GrayText}
-li small,.action-detail{grid-column:2}a{overflow-wrap:anywhere}
-.action-main{display:flex;align-items:baseline;justify-content:space-between;gap:.5rem;flex-wrap:wrap}
-.action-detail{overflow-wrap:anywhere}.delta{font-variant-numeric:tabular-nums}
-.positive{color:#16803d}.negative{color:#c32d32}
-@media(prefers-color-scheme:dark){.positive{color:#79d69b}.negative{color:#ff9393}}
-.run-summary,.invocations{border:1px solid GrayText;padding:1rem;margin:1rem 0}.run-summary h2{margin:0 0 .7rem;font-size:1.2rem}
-.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(7rem,1fr));gap:1rem}
-.metrics strong,.metrics span{display:block}.metrics strong{font-size:1.5rem}
-.invocations summary{cursor:pointer}.index-stats{grid-column:1/-1!important}nav{display:flex;flex-wrap:wrap;gap:.5rem 1.25rem;margin-block-start:1.25rem}
-#run-list li{grid-template-columns:minmax(0,1fr) auto}#run-list time{font-size:.9rem}
-#bot-list li{display:block}
-.language-selector{justify-content:flex-end;margin-block:0 .75rem;font-size:.9rem}
-.language-selector [aria-current]{font-weight:bold}
-</style><main>${languageSelector(locale)}<h1>${heading}</h1>${content}</main>${infiniteScroll ? `<script>${scrollScript}</script>` : ''}</html>`,
+    body: `<!doctype html><html lang="${locale.language}" dir="${locale.dir}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · Sapper-bot</title>
+<style>${runStyles}</style>
+<body>${siteHeader(locale, section)}<main class="wrap">
+<div class="heading"><div><h1>${heading}</h1>${info}</div>${toolbar}</div>${content}</main>${infiniteScroll ? `<script>${scrollScript}</script>` : ''}</body></html>`,
   };
 }
 
@@ -240,7 +258,6 @@ function scrollResults(locale: Locale, {
   return `${results}${empty}${status}${pagination}`;
 }
 
-const botListLink = (locale: Locale) => `<nav><a href="/bots">${locale.t('allBots')}</a></nav>`;
 const legacyBotNames = new Map<string, MessageKey>([
   ['protect-templates-function', 'legacyProtection'],
   ['delete-redirects-function', 'legacyDeletion'],
@@ -262,13 +279,16 @@ async function showRunIndex(locale: Locale, cursor: string | undefined, botId?: 
     if (!tableName) throw new Error('Missing RUN_HISTORY_TABLE');
     const { runs, next } = await loadRunIndex(cursor, tableName, botId);
     const botName = runs[0]?.botName;
-    if (botId && !cursor && !runs.length) return page(locale, 404, locale.t('botNotFound'), botListLink(locale));
+    if (botId && !cursor && !runs.length) return page(locale, 404, locale.t('botNotFound'), '');
     const title = botId && botName ? escapeHtml(legacyBotName(locale, botId) ?? botName) : heading;
     const items = runs.map((run) => runListItem(locale, botId ? { ...run, botName: undefined } : run));
     const results = scrollResults(locale, {
       id: 'run-list', items, emptyMessage: locale.t('noRuns'), next, moreLabel: locale.t('olderRuns'),
     });
-    return page(locale, 200, title, `${botListLink(locale)}${results}`, Boolean(next));
+    const columns = `<div class="columns" aria-hidden="true"><span>${locale.t(botId ? 'run' : 'bot')}</span><span>${locale.t('actions')}</span><span>${locale.t('started')}</span></div>`;
+    return page(locale, 200, title, `${columns}${results}`, {
+      infiniteScroll: Boolean(next), section: botId ? 'bots' : 'runs',
+    });
   } catch (error) {
     logger.logError(error);
     return page(locale, 503, heading, `<p>${locale.t('runsUnavailable')}</p>`);
@@ -277,7 +297,6 @@ async function showRunIndex(locale: Locale, cursor: string | undefined, botId?: 
 
 async function showBotDirectory(locale: Locale) {
   const heading = locale.t('allBots');
-  const navigation = `<nav><a href="/runs">${locale.t('recentRuns')}</a></nav>`;
   try {
     const tableName = process.env.RUN_HISTORY_TABLE;
     if (!tableName) throw new Error('Missing RUN_HISTORY_TABLE');
@@ -286,10 +305,10 @@ async function showBotDirectory(locale: Locale) {
       `<li><a href="/bots/${encodeURIComponent(id)}">${escapeHtml(legacyBotName(locale, id) ?? botName)}</a></li>`
     ));
     const content = items.length ? `<ul id="bot-list">${items.join('')}</ul>` : `<p>${locale.t('noBots')}</p>`;
-    return page(locale, 200, heading, `${navigation}${content}`);
+    return page(locale, 200, heading, content, { section: 'bots' });
   } catch (error) {
     logger.logError(error);
-    return page(locale, 503, heading, `${navigation}<p>${locale.t('botsUnavailable')}</p>`);
+    return page(locale, 503, heading, `<p>${locale.t('botsUnavailable')}</p>`);
   }
 }
 
@@ -339,7 +358,7 @@ export async function main(event: LanguageRequest & {
   if (event.rawPath === '/runs' || event.rawPath === '/runs/') return showRunIndex(locale, cursor);
   if (event.rawPath === '/bots' || event.rawPath === '/bots/') return showBotDirectory(locale);
   const bot = /^\/bots\/([^/]+)\/?$/.exec(event.rawPath ?? '');
-  if (bot) return isBotId(bot[1]) ? showRunIndex(locale, cursor, bot[1]) : page(locale, 404, locale.t('botNotFound'), botListLink(locale));
+  if (bot) return isBotId(bot[1]) ? showRunIndex(locale, cursor, bot[1]) : page(locale, 404, locale.t('botNotFound'), '');
   const runId = /^\/run\/([^/]+)\/?$/.exec(event.rawPath ?? '')?.[1];
   if (!isRunId(runId)) return page(locale, 404, locale.t('runNotFound'), `<p>${locale.t('openRunLink')}</p>`);
   if (cursor !== undefined && !isActionCursor(cursor)) return page(locale, 400, locale.t('badCursor'), '');
@@ -355,7 +374,6 @@ export async function main(event: LanguageRequest & {
       cursor === undefined ? runOverview(locale, runId, tableName) : '',
     ]);
     const botLink = isBotId(botId) ? `<a href="/bots/${encodeURIComponent(botId)}">${locale.t('botRuns')}</a>` : '';
-    const navigation = `<nav>${botLink}<a href="/runs">${locale.t('allRuns')}</a></nav>`;
     const results = scrollResults(locale, {
       id: 'action-list',
       items: visible.map((action) => listItem(locale, action)),
@@ -365,10 +383,12 @@ export async function main(event: LanguageRequest & {
       previousLink: cursor ? `<a href="/run/${runId}">${locale.t('top')}</a>` : undefined,
     });
     const name = (botId && legacyBotName(locale, botId)) || botName;
-    const title = name ? `${escapeHtml(name)} · ${heading}` : heading;
+    const title = name ? escapeHtml(name) : heading;
     const execution = isRunId(executionId) ? `<p>${locale.t('sharedExecution')} <bdi>${escapeHtml(executionId)}</bdi></p>` : '';
     const missing = missingCount ? `<p id="missing-actions">${locale.t('missingActions')}</p>` : '';
-    return page(locale, 200, title, `${navigation}${execution}${overview}${missing}${results}`, Boolean(next));
+    return page(locale, 200, title, `${execution}${overview}<h2>${locale.t('actions')}</h2>${missing}${results}`, {
+      infiniteScroll: Boolean(next), section: 'runs', subtitle: name ? heading : undefined, botLink,
+    });
   } catch (error) {
     logger.logError(error);
     return page(locale, 503, heading, `<p>${locale.t('actionsUnavailable')}</p>`);

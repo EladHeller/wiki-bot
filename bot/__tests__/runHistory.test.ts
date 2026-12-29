@@ -1393,6 +1393,38 @@ describe('wiki bot run history', () => {
       expect(result.body).not.toContain('href="?lang=auto');
     });
 
+    it.each([
+      { event: indexEvent, section: '/runs' },
+      { event: botsEvent, section: '/bots' },
+      { event: urlEvent, section: '/runs' },
+    ])('highlights the current section for $event.rawPath', async ({ event, section }) => {
+      const response = await view(event);
+      const { window } = new JSDOM(response.body);
+      const nav = window.document.querySelector('.sections');
+      const selected = nav?.querySelector('[aria-current="page"]')?.getAttribute('href');
+      const links = nav?.querySelectorAll('a').length;
+      window.close();
+
+      expect(selected).toBe(section);
+      expect(links).toBe(2);
+    });
+
+    it('distinguishes runs without actions from runs without recorded statistics', async () => {
+      dynamoSend.mockResolvedValueOnce({
+        Items: [
+          { action: { S: indexCursor }, stats: { S: JSON.stringify(summarize([])) } },
+          { action: { S: `${indexCursor}-older` } },
+        ],
+      });
+      const response = await view(indexEvent);
+      const { window } = new JSDOM(response.body);
+      const activity = [...window.document.querySelectorAll('.index-stats')].map((item) => item.textContent);
+
+      window.close();
+
+      expect(activity).toStrictEqual(['ללא פעולות', '—']);
+    });
+
     it('sets a site-wide preference without changing the permanent URL or cursor', async () => {
       const selected = await view({
         ...botEvent, queryStringParameters: { lang: 'en', cursor: indexCursor },
@@ -1425,9 +1457,13 @@ describe('wiki bot run history', () => {
         ...indexEvent, headers: { 'accept-language': 'en', cookie: 'other=1; wiki_run_lang=he' },
       });
 
+      const { window } = new JSDOM(english.body);
+      const label = window.document.querySelector('.sections a[href="/runs"]')?.textContent;
+      window.close();
+
       expect(english.body).toContain('<html lang="en" dir="ltr">');
       expect(hebrew.body).toContain('<html lang="he" dir="rtl">');
-      expect(english.body).toContain('href="/runs">All runs');
+      expect(label).toBe('All runs');
     });
 
     it('clears a language override and rejects unsupported choices and unsafe redirects', async () => {
@@ -1868,7 +1904,8 @@ describe('wiki bot run history', () => {
       const parts = [
         'Special:Diff/81',
         'Special:Redirect/logid/13',
-        `<h1>בוט ארכוב &amp; שיחות · ריצה ${runId}</h1>`,
+        '<h1>בוט ארכוב &amp; שיחות</h1>',
+        `<p class="run-id">ריצה ${runId}</p>`,
         '&lt;a href=&quot;unsafe&quot;&gt;&#39;&amp;&lt;/a&gt;',
         `href="/run/${runId}"`,
         'href="/runs"',
