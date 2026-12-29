@@ -221,6 +221,7 @@ describe('wiki bot run history', () => {
       [undefined, 'Run details'],
     ])('chooses the marker language for %s', (wiki, label) => {
       const stamped = addRunMarker('Change', runId, 'sapper-runs', wiki);
+
       expect(stamped).toBe(`Change · [[:toolforge:sapper-runs/run/${runId}|${label}]]`);
       expect(summaryRunId(stamped)).toBe(runId);
       expect(withoutRunMarker(stamped)).toBe('Change');
