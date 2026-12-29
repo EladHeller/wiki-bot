@@ -2,7 +2,6 @@ import WikiApi from '../wiki/WikiApi';
 import botLoggerDecorator from '../decorators/botLoggerDecorator';
 import { getLocalDate } from '../utilities';
 import getCasualties from './idfSiteScraper';
-import getWarData from './inssSiteScraper';
 import { logger } from '../utilities/logger';
 
 const baseTemplatePageName = 'תבנית:אבדות במלחמת חרבות ברזל';
@@ -50,9 +49,8 @@ function updateDate(content: string, rows: string[], fieldName: string): string 
 export default async function ironSwordsBot() {
   try {
     const api = WikiApi();
-    const casualties = await getCasualties();
-    const warData = await getWarData();
-    const allData = { ...casualties, ...warData };
+    const allData = await getCasualties();
+    const activeMappings = Object.entries(keysMapping).filter(([, value]) => Object.hasOwn(allData, value));
 
     const { revid, content } = await api.articleContent(templatePageName);
     if (!content) {
@@ -60,14 +58,14 @@ export default async function ironSwordsBot() {
     }
     const rows = content.split('\n').filter((row) => row.trim().startsWith('|'));
     let newContent = content;
-    Object.entries(keysMapping).forEach(([key, value]) => {
+    activeMappings.forEach(([key, value]) => {
       newContent = replaceData(newContent, rows, key, allData[value as keyof typeof allData]);
     });
     if (newContent === content) {
       console.log('No changes');
       return;
     }
-    Object.keys(keysMapping).forEach((key) => {
+    activeMappings.forEach(([key]) => {
       newContent = updateDate(newContent, rows, key);
     });
     const editResult = await api.edit(templatePageName, 'בוט: עדכון נתוני אבדות', newContent, revid);
