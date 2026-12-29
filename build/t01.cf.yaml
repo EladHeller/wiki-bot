@@ -956,12 +956,14 @@ Resources:
       OriginRequestPolicyConfig:
         Name: !Sub ${AWS::StackName}-site
         CookiesConfig:
-          CookieBehavior: none
+          CookieBehavior: whitelist
+          Cookies: [wiki_run_lang]
         HeadersConfig:
-          HeaderBehavior: none
+          HeaderBehavior: whitelist
+          Headers: [Accept-Language]
         QueryStringsConfig:
           QueryStringBehavior: whitelist
-          QueryStrings: [cursor]
+          QueryStrings: [cursor, lang]
 
   WikiSiteDistribution:
     Type: AWS::CloudFront::Distribution

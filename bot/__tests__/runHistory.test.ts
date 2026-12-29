@@ -90,6 +90,7 @@ const edit = {
 const log = { ...edit, kind: 'log' as const, id: 13 };
 const cursor = `${time}#${site}#edit#81`;
 const urlEvent = {
+  headers: { 'accept-language': 'he' },
   rawPath: `/run/${runId}`,
   requestContext: { http: { method: 'GET' } },
 };
@@ -1345,6 +1346,105 @@ describe('wiki bot run history', () => {
   describe('run history viewer', () => {
     const botsEvent = { ...urlEvent, rawPath: '/bots' };
     const botEvent = { ...urlEvent, rawPath: '/bots/kineret-level-function' };
+
+    it.each([
+      [undefined, 'en', 'ltr', 'All bot runs'],
+      ['en-US,en;q=0.9,he;q=0.8', 'en', 'ltr', 'All bot runs'],
+      ['he-IL,he;q=0.9,en;q=0.8', 'he', 'rtl', 'ריצות בוטים'],
+      ['en;q=0.5,he;q=0.8', 'he', 'rtl', 'ריצות בוטים'],
+      ['he;q=0,en;q=0.5', 'en', 'ltr', 'All bot runs'],
+      ['he;q=invalid,fr', 'en', 'ltr', 'All bot runs'],
+      ['fr-FR,fr;q=0.9', 'en', 'ltr', 'All bot runs'],
+    ])('localizes the viewer for Accept-Language %s', async (acceptLanguage, language, dir, heading) => {
+      const result = await view({ ...indexEvent, headers: { 'Accept-Language': acceptLanguage } });
+
+      expect(result.statusCode).toBe(200);
+      expect(result.headers).toMatchObject({
+        'content-language': language, vary: 'Accept-Language, Cookie',
+      });
+      expect(result.body).toContain(`<html lang="${language}" dir="${dir}">`);
+      expect(result.body).toContain(`<h1>${heading}</h1>`);
+    });
+
+    it('sets a site-wide preference without changing the permanent URL or cursor', async () => {
+      const selected = await view({
+        ...botEvent, queryStringParameters: { lang: 'en', cursor: indexCursor },
+      });
+
+      expect(selected).toMatchObject({
+        statusCode: 303,
+        headers: { location: `${botEvent.rawPath}?cursor=${encodeURIComponent(indexCursor)}` },
+        cookies: ['wiki_run_lang=en; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax'],
+      });
+      expect(dynamoSend).not.toHaveBeenCalled();
+    });
+
+    it('redirects a language choice on the root path to the canonical runs index', async () => {
+      const selected = await view({
+        ...indexEvent, rawPath: '/', queryStringParameters: { lang: 'he' },
+      });
+
+      expect(selected).toMatchObject({
+        statusCode: 303,
+        headers: { location: '/runs' },
+        cookies: ['wiki_run_lang=he; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax'],
+      });
+      expect(dynamoSend).not.toHaveBeenCalled();
+    });
+
+    it('uses the preference cookie across permanent paths', async () => {
+      const english = await view({ ...urlEvent, cookies: ['wiki_run_lang=en'] });
+      const hebrew = await view({
+        ...indexEvent, headers: { 'accept-language': 'en', cookie: 'other=1; wiki_run_lang=he' },
+      });
+
+      expect(english.body).toContain('<html lang="en" dir="ltr">');
+      expect(hebrew.body).toContain('<html lang="he" dir="rtl">');
+      expect(english.body).toContain('href="/runs">All runs');
+    });
+
+    it('clears a language override and rejects unsupported choices and unsafe redirects', async () => {
+      await expect(view({ ...indexEvent, queryStringParameters: { lang: 'auto' } })).resolves.toMatchObject({
+        statusCode: 303,
+        headers: { location: '/runs' },
+        cookies: ['wiki_run_lang=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax'],
+      });
+      await expect(view({
+        ...indexEvent, rawPath: '//example.com', queryStringParameters: { lang: 'en' },
+      })).resolves.toMatchObject({ statusCode: 404 });
+      await expect(view({
+        ...indexEvent, cookies: ['wiki_run_lang=fr'], queryStringParameters: { lang: 'fr' },
+      })).resolves.toMatchObject({ body: expect.stringContaining('<html lang="he"') });
+    });
+
+    it('localizes cached action labels and details without translating wiki text or querying the wiki', async () => {
+      await storeActions(runId, [log], 'history');
+      const data = [{
+        ...log,
+        operation: 'move',
+        label: 'העברה',
+        title: 'הערך המקורי',
+        summary: 'תקציר העריכה המקורי',
+        details: ['יעד: הדף החדש'],
+      }];
+      const item = {
+        ...dynamoSend.mock.calls[0][0].input.Item,
+        publicDetails: { B: deflateRawSync(JSON.stringify(data)) },
+      };
+      dynamoSend.mockResolvedValueOnce({ Items: [item] });
+      const result = await view({ ...urlEvent, headers: {} });
+      const { window } = new JSDOM(result.body);
+      const { document } = window;
+
+      expect(document.querySelector('#action-list li span')?.textContent).toBe('Move');
+      expect(document.querySelector('.action-title')?.textContent).toBe('הערך המקורי');
+      expect(document.querySelector('.action-detail')?.textContent).toBe('תקציר העריכה המקורי · Target: הדף החדש');
+      expect(document.querySelector('#action-list small a')?.textContent).toBe('View page');
+
+      window.close();
+
+      expect(fetchWiki).not.toHaveBeenCalled();
+    });
 
     it('lists bots by name and links to each permanent bot page', async () => {
       dynamoSend.mockResolvedValueOnce({
