@@ -95,7 +95,7 @@ async function publishMarketValues(
 
 function runReference(runId: string) {
   const tool = process.env.RUN_HISTORY_TOOL_NAME;
-  return tool ? addRunMarker('', runId, tool) : runId;
+  return tool ? addRunMarker('', runId, tool, 'he.wikipedia.org') : runId;
 }
 
 async function scheduleRemaining(pause: GooglePause, targetArn?: string, retry?: GoogleRetry) {

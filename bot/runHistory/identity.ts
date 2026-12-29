@@ -9,12 +9,12 @@ const runIdPattern = new RegExp(`^${runIdPart}$`);
 const toolNamePattern = new RegExp(`^${toolNamePart}$`);
 const projects = 'wikipedia|wiktionary|wikisource|wikibooks|wikinews|wikivoyage|wikiquote|wikiversity|wikimedia';
 const wikiHostPattern = new RegExp(`^(?:[a-z0-9-]+\\.(?:${projects})|www\\.wikidata)\\.org$`);
-const markerLabel = 'פרטי הריצה';
-const wikidataMarkerLabel = 'Run details';
+const hebrewMarkerLabel = 'פרטי הריצה';
+const englishMarkerLabel = 'Run details';
 const markerSeparator = ' · ';
 const summaryLimit = 500;
 const markerTarget = `\\[\\[:toolforge:${toolNamePart}/run/(${runIdPart})\\|`;
-const markerSuffix = new RegExp(`(?:^|${markerSeparator})${markerTarget}(?:${markerLabel}|${wikidataMarkerLabel})\\]\\]$`);
+const markerSuffix = new RegExp(`(?:^|${markerSeparator})${markerTarget}(?:${hebrewMarkerLabel}|${englishMarkerLabel})\\]\\]$`);
 const legacyMarker = new RegExp(
   `(?:${markerTarget}ריצה \\1\\]\\]|(?<!\\[)\\[ריצה (${runIdPart})\\](?!\\])) ?`,
 );
@@ -89,7 +89,7 @@ export async function withRun<T>(
 
 export function addRunMarker(summary: string, id: string, tool: string, wiki?: string): string {
   if (!toolNamePattern.test(tool)) throw new Error('Invalid RUN_HISTORY_TOOL_NAME');
-  const label = wiki === 'www.wikidata.org' ? wikidataMarkerLabel : markerLabel;
+  const label = wiki?.startsWith('he.') ? hebrewMarkerLabel : englishMarkerLabel;
   const stamp = `[[:toolforge:${tool}/run/${id}|${label}]]`;
   const section = /^\/\*.*?\*\/\s*/u.exec(summary)?.[0] ?? '';
   const available = summaryLimit - stamp.length - markerSeparator.length;
