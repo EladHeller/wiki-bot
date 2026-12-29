@@ -20,6 +20,7 @@ jest.unstable_mockModule('../utilities/logger', () => ({
 jest.unstable_mockModule('../runHistory/trackWrite', () => ({ default: () => undefined }));
 
 const { default: BaseWikiApi } = await import('../wiki/BaseWikiApi');
+const { currentRun, withRun } = await import('../runHistory/identity');
 
 const config = {
   baseUrl: 'https://he.wikipedia.org/w/api.php',
@@ -179,5 +180,111 @@ describe('baseWikiApi maxlag delay budget', () => {
       .rejects.toThrow('Failed to perform action');
     expect(clientMock).toHaveBeenCalledTimes(1);
     expect(logErrorMock).toHaveBeenCalledWith(expect.stringContaining('maxlag delay budget exceeded'));
+  });
+});
+
+describe('baseWikiApi invocation retry budget', () => {
+  beforeEach(() => {
+    jest.resetAllMocks();
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  const delayedMaxlag = { ...maxlagResponse, headers: { 'retry-after': '5' } };
+  const httpMaxlag = Object.assign(new Error('HTTP 503'), { response: { ...delayedMaxlag, status: 503 } });
+
+  it.each([
+    ['API error', () => clientMock.mockResolvedValue(delayedMaxlag)],
+    ['HTTP error', () => clientMock.mockRejectedValue(httpMaxlag)],
+  ] as const)('preserves finalization time for maxlag (%s)', async (_name, mockResponse) => {
+    mockResponse();
+    const api = BaseWikiApi(config);
+
+    const run = withRun('deadline-test', async () => {
+      const promise = api.request('?action=edit', 'POST');
+      promise.catch(() => undefined);
+      await jest.advanceTimersByTimeAsync(5_000);
+      return promise;
+    }, { remainingMs: 17_000 });
+
+    await expect(run).rejects.toThrow('Failed to perform action');
+    expect(clientMock).toHaveBeenCalledTimes(2);
+    expect(logErrorMock).toHaveBeenCalledWith(expect.stringContaining('maxlag delay budget exceeded'));
+  });
+
+  it('allows a retry within the remaining budget and bounds its request', async () => {
+    clientMock
+      .mockResolvedValueOnce(maxlagResponse)
+      .mockResolvedValueOnce({ data: { edit: { result: 'Success' } }, headers: {} });
+    const api = BaseWikiApi(config);
+
+    const run = withRun('deadline-test', async () => {
+      const promise = api.request('?action=edit', 'POST');
+      await jest.advanceTimersByTimeAsync(2_000);
+      return promise;
+    }, { remainingMs: 15_000 });
+
+    await expect(run).resolves.toStrictEqual({ edit: { result: 'Success' } });
+    expect(clientMock).toHaveBeenCalledTimes(2);
+    expect(clientMock.mock.calls[1][0].signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('does not wait for transport retries when there is insufficient time', async () => {
+    clientMock.mockRejectedValue(new Error('read ECONNRESET'));
+    const api = BaseWikiApi(config);
+
+    const run = withRun('deadline-test', () => api.request('?action=query'), { remainingMs: 10_000 });
+
+    await expect(run).rejects.toThrow('Failed to perform action');
+    expect(clientMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows a transport retry with sufficient time', async () => {
+    clientMock.mockRejectedValueOnce(new Error('read ECONNRESET')).mockResolvedValueOnce({ data: { query: {} } });
+    const api = BaseWikiApi(config);
+
+    const run = withRun('deadline-test', async () => {
+      const promise = api.request('?action=query');
+      await jest.advanceTimersByTimeAsync(500);
+      return promise;
+    }, { remainingMs: 15_000 });
+
+    await expect(run).resolves.toStrictEqual({ query: {} });
+    expect(clientMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('rechecks the deadline after the retry delay', async () => {
+    clientMock.mockResolvedValue(maxlagResponse);
+    const api = BaseWikiApi(config);
+
+    const run = withRun('deadline-test', async () => {
+      const promise = api.request('?action=edit', 'POST');
+      promise.catch(() => undefined);
+      await jest.advanceTimersByTimeAsync(0);
+      jest.setSystemTime(Date.now() + 10_000);
+      await jest.advanceTimersByTimeAsync(2_000);
+      return promise;
+    }, { remainingMs: 15_000 });
+
+    await expect(run).rejects.toThrow('Failed to perform action');
+    expect(clientMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('inherits the earliest deadline independently of run history storage', async () => {
+    const start = Date.now();
+    const deadline = () => currentRun()?.deadlineMs;
+    const deadlines = await withRun('outer', async () => [
+      deadline(),
+      await withRun('longer', deadline, { remainingMs: 30_000 }),
+      await withRun('shorter', deadline, { remainingMs: 10_000 }),
+      await withRun('inherited', deadline),
+    ], { remainingMs: 20_000 });
+    const unlimited = await withRun('no-deadline', deadline);
+
+    expect(deadlines).toStrictEqual([start + 20_000, start + 20_000, start + 10_000, start + 20_000]);
+    expect(unlimited).toBe(Infinity);
   });
 });

@@ -23,6 +23,7 @@ type WikiRun = {
   id: string;
   executionId?: string;
   signal?: AbortSignal;
+  deadlineMs: number;
   writer?: ReturnType<typeof createRunWriter>;
   markFailed: () => void;
 };
@@ -62,6 +63,7 @@ export async function withRun<T>(
   if (!isRunId(id)) throw new Error('runId must be 1–64 ASCII letters, digits or hyphens and start with a letter or digit');
   if (logicalBotId !== undefined && !isBotId(logicalBotId)) throw new Error('Invalid botId');
   if (executionId !== undefined && !isRunId(executionId)) throw new Error('Invalid executionId');
+  const deadlineMs = Math.min(existing?.deadlineMs ?? Infinity, Date.now() + (remainingMs ?? Infinity));
   const table = process.env.RUN_HISTORY_TABLE;
   const signal = existing?.signal ?? (table && remainingMs !== undefined
     ? AbortSignal.timeout(Math.max(0, remainingMs - 1_000)) : undefined);
@@ -72,7 +74,7 @@ export async function withRun<T>(
   }) : undefined;
   let failed = false;
   return runs.run({
-    id, signal, writer, executionId, markFailed: () => { failed = true; },
+    id, signal, writer, executionId, deadlineMs, markFailed: () => { failed = true; },
   }, async () => {
     try {
       return await callback(id);

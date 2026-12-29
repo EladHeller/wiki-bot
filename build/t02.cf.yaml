@@ -79,7 +79,7 @@ Resources:
       Handler: dist/kineret/index.main
       Policies:
         - !Ref RecordRunHistoryPolicy
-      Timeout: 20
+      Timeout: 90
       MemorySize: 512
       Events:
         Schedule:
