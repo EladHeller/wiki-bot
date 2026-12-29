@@ -1383,6 +1383,11 @@ describe('wiki bot run history', () => {
       });
       expect(result.body).toContain(`<html lang="${language}" dir="${dir}">`);
       expect(result.body).toContain(`<h1>${heading}</h1>`);
+    });
+
+    it('offers English and Hebrew without a browser default link', async () => {
+      const result = await view(indexEvent);
+
       expect(result.body).toContain('href="?lang=en"');
       expect(result.body).toContain('href="?lang=he"');
       expect(result.body).not.toContain('href="?lang=auto');
