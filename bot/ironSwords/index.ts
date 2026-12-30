@@ -1,3 +1,4 @@
+import { botNames } from '../runHistory/botNames';
 import WikiApi from '../wiki/WikiApi';
 import botLoggerDecorator from '../decorators/botLoggerDecorator';
 import { getLocalDate } from '../utilities';
@@ -76,4 +77,4 @@ export default async function ironSwordsBot() {
   }
 }
 
-export const main = botLoggerDecorator(ironSwordsBot, { botName: 'בוט חרבות ברזל' });
+export const main = botLoggerDecorator(ironSwordsBot, { botName: botNames.ironSwords.he });

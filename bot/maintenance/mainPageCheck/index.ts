@@ -1,3 +1,4 @@
+import { botNames } from '../../runHistory/botNames';
 import { runIdFromEvent, withRun } from '../../runHistory/identity';
 import { contentFromPage, getLocalDate } from '../../utilities';
 import { logger } from '../../utilities/logger';
@@ -8,7 +9,6 @@ import { appendSignedLog, formatLogEntries, getLogTitleData } from '../../wiki/r
 import { getInnerLinks } from '../../wiki/wikiLinkParser';
 import { parseMembers } from '../inactiveKnowledgeExperts/memberships';
 
-const BOT_NAME = 'בוט בדיקת מדורים בעמוד הראשי';
 const LOG_PAGE = 'ויקיפדיה:בוט/בדיקת מדורים בעמוד הראשי';
 const TAG_SECTION = 'פסקת תיוג';
 const TAG_SIGNUP = `==${TAG_SECTION}==\nלהרשמה לתיוג, הוסיפו קישור לדף המשתמש שלכם בשורה נפרדת.\n`;
@@ -120,7 +120,7 @@ export default checkMainPage;
 
 export function main(event?: { dryRun?: boolean; runId?: string }, context?: { getRemainingTimeInMillis(): number }) {
   return withRun(runIdFromEvent(event), () => checkMainPage(WikiApi(), new Date(), event?.dryRun === true), {
-    botName: BOT_NAME,
+    botName: botNames.mainPageCheck.he,
     remainingMs: context?.getRemainingTimeInMillis(),
   });
 }

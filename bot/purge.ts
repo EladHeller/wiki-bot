@@ -1,3 +1,4 @@
+import { botNames } from './runHistory/botNames';
 import botLoggerDecorator from './decorators/botLoggerDecorator';
 import { logger } from './utilities/logger';
 import WikiApi, { IWikiApi } from './wiki/WikiApi';
@@ -53,4 +54,4 @@ export default async function purgeBot() {
   await purgeArticles(api, additionalArticles);
 }
 
-export const main = botLoggerDecorator(purgeBot, { botName: 'בוט רענון דפים שחוגגים יום הולדת' });
+export const main = botLoggerDecorator(purgeBot, { botName: botNames.purgeBirthday.he });

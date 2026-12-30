@@ -1,4 +1,5 @@
 import OpenAI from 'openai';
+import { botNames } from '../runHistory/botNames';
 import botLoggerDecorator from '../decorators/botLoggerDecorator';
 import { WikiNotification } from '../types';
 import { getLocalTimeAndDate } from '../utilities';
@@ -341,4 +342,4 @@ export default async function tagBot() {
   }
 }
 
-export const main = botLoggerDecorator(tagBot, { botName: 'בוט התיוג' });
+export const main = botLoggerDecorator(tagBot, { botName: botNames.tag.he });

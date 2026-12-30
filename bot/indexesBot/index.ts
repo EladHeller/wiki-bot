@@ -1,3 +1,4 @@
+import { botNames } from '../runHistory/botNames';
 import { getIndexStocks, getIndicesList } from '../API/mayaAPI';
 import botLoggerDecorator from '../decorators/botLoggerDecorator';
 import { promiseSequence } from '../utilities';
@@ -175,4 +176,4 @@ export default async function indexesBot() {
   await api.purge([baseIndexesTemplatePage]);
 }
 
-export const main = botLoggerDecorator(indexesBot, { botName: 'בוט המדדים' });
+export const main = botLoggerDecorator(indexesBot, { botName: botNames.indexes.he });

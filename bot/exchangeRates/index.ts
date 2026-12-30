@@ -1,3 +1,4 @@
+import { botNames } from '../runHistory/botNames';
 import botLoggerDecorator from '../decorators/botLoggerDecorator';
 import WikiApi from '../wiki/WikiApi';
 import ExchangeRatesModel from './ExchangeRatesModel';
@@ -22,4 +23,4 @@ export default async function exchangeRatesBot() {
   console.log('Exchange rates bot finished');
 }
 
-export const main = botLoggerDecorator(exchangeRatesBot, { botName: 'בוט שערי חליפין' });
+export const main = botLoggerDecorator(exchangeRatesBot, { botName: botNames.exchangeRates.he });

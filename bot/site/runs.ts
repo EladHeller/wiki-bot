@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import isBotId from '../runHistory/botId';
+import { displayBotName } from '../runHistory/botNames';
 import { isRunId } from '../runHistory/identity';
 import {
   isActionCursor, loadPublicActions, loadBotDirectory, loadInvocations,
@@ -127,7 +128,7 @@ function counts(locale: Locale, stats: RunStats, compact = false) {
 function runListItem(locale: Locale, {
   id, startedAt, botName, stats,
 }: RunIndexEntry) {
-  const link = `<a href="/run/${encodeURIComponent(id)}">${escapeHtml(botName ?? `${locale.t('run')} ${id}`)}</a>`;
+  const link = `<a href="/run/${encodeURIComponent(id)}">${escapeHtml(botName ? displayBotName(botName, locale.language) : `${locale.t('run')} ${id}`)}</a>`;
   const activity = stats ? counts(locale, stats, true) || locale.t('noActions') : '—';
   return `<li>${link}<small class="index-stats">${activity}</small><time datetime="${escapeHtml(startedAt)}">${locale.date(startedAt)}</time></li>`;
 }
@@ -280,7 +281,8 @@ async function showRunIndex(locale: Locale, cursor: string | undefined, botId?: 
     const { runs, next } = await loadRunIndex(cursor, tableName, botId);
     const botName = runs[0]?.botName;
     if (botId && !cursor && !runs.length) return page(locale, 404, locale.t('botNotFound'), '');
-    const title = botId && botName ? escapeHtml(legacyBotName(locale, botId) ?? botName) : heading;
+    const title = botId && botName
+      ? escapeHtml(legacyBotName(locale, botId) ?? displayBotName(botName, locale.language)) : heading;
     const items = runs.map((run) => runListItem(locale, botId ? { ...run, botName: undefined } : run));
     const results = scrollResults(locale, {
       id: 'run-list', items, emptyMessage: locale.t('noRuns'), next, moreLabel: locale.t('olderRuns'),
@@ -301,8 +303,10 @@ async function showBotDirectory(locale: Locale) {
     const tableName = process.env.RUN_HISTORY_TABLE;
     if (!tableName) throw new Error('Missing RUN_HISTORY_TABLE');
     const bots = await loadBotDirectory(tableName);
-    const items = bots.map(({ id, botName }) => (
-      `<li><a href="/bots/${encodeURIComponent(id)}">${escapeHtml(legacyBotName(locale, id) ?? botName)}</a></li>`
+    const items = bots.map(({ id, botName }) => ({
+      id, name: legacyBotName(locale, id) ?? displayBotName(botName, locale.language),
+    })).sort((a, b) => a.name.localeCompare(b.name, locale.language)).map(({ id, name }) => (
+      `<li><a href="/bots/${encodeURIComponent(id)}">${escapeHtml(name)}</a></li>`
     ));
     const content = items.length ? `<ul id="bot-list">${items.join('')}</ul>` : `<p>${locale.t('noBots')}</p>`;
     return page(locale, 200, heading, content, { section: 'bots' });
@@ -382,7 +386,7 @@ export async function main(event: LanguageRequest & {
       moreLabel: locale.t('moreActions'),
       previousLink: cursor ? `<a href="/run/${runId}">${locale.t('top')}</a>` : undefined,
     });
-    const name = (botId && legacyBotName(locale, botId)) || botName;
+    const name = legacyBotName(locale, botId) ?? (botName && displayBotName(botName, locale.language));
     const title = name ? escapeHtml(name) : heading;
     const execution = isRunId(executionId) ? `<p>${locale.t('sharedExecution')} <bdi>${escapeHtml(executionId)}</bdi></p>` : '';
     const missing = missingCount ? `<p id="missing-actions">${locale.t('missingActions')}</p>` : '';

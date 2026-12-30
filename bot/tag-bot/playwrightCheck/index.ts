@@ -1,6 +1,7 @@
 import {
   Browser, BrowserContext, Page, Response as PlaywrightResponse, chromium,
 } from 'playwright';
+import { botNames } from '../../runHistory/botNames';
 import botLoggerDecorator from '../../decorators/botLoggerDecorator';
 import { withRun } from '../../runHistory/identity';
 import getChromiumLaunchOptions from '../../utilities/playwright';
@@ -188,4 +189,4 @@ export default async function playwrightCheck(event: SqsEvent): Promise<void> {
   await handleEvent(event);
 }
 
-export const main = botLoggerDecorator(playwrightCheck, { botName: 'בוט בדיקת קישורים' });
+export const main = botLoggerDecorator(playwrightCheck, { botName: botNames.playwrightCheck.he });

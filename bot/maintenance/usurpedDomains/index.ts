@@ -1,4 +1,5 @@
 import { Readable } from 'node:stream';
+import { botNames } from '../../runHistory/botNames';
 import { withRun } from '../../runHistory/identity';
 import { contentFromPage, getUserAgent } from '../../utilities';
 import BaseWikiApi from '../../wiki/BaseWikiApi';
@@ -71,6 +72,6 @@ export async function main(
 ) {
   const { dryRun = false, runId } = event ?? {};
   return withRun(runId, () => reportDomains(dryRun), {
-    botName: 'בוט קישורים חשודים', remainingMs: context?.getRemainingTimeInMillis(),
+    botName: botNames.usurpedDomains.he, remainingMs: context?.getRemainingTimeInMillis(),
   });
 }

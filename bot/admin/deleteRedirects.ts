@@ -1,3 +1,4 @@
+import { botNames } from '../runHistory/botNames';
 /* eslint-disable import/prefer-default-export */
 import { WikiPage, Revision } from '../types';
 import { asyncGeneratorMapWithSequence, firstPageOf } from '../utilities';
@@ -131,8 +132,8 @@ async function deleteCrossNamespaceRedirects(api: IWikiApi) {
 
 export default async function deleteBot(event?: unknown, context?: { getRemainingTimeInMillis(): number }) {
   return runLogicalBots([
-    { botId: 'delete-convert-output', botName: 'בוט מחיקת דפי פלט של בוט ההסבה', run: deleteConvertPages },
-    { botId: 'delete-cross-namespace-redirects', botName: 'בוט מחיקת הפניות חוצות מרחבי שם', run: deleteCrossNamespaceRedirects },
+    { botId: 'delete-convert-output', botName: botNames.deleteConvertOutput.he, run: deleteConvertPages },
+    { botId: 'delete-cross-namespace-redirects', botName: botNames.deleteCrossNamespaceRedirects.he, run: deleteCrossNamespaceRedirects },
   ], event, context);
 }
 

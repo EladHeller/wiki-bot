@@ -1,3 +1,4 @@
+import { botNames } from '../../runHistory/botNames';
 import botLoggerDecorator from '../../decorators/botLoggerDecorator';
 import WikiApi from '../../wiki/WikiApi';
 import NewCategoriesModel from './model';
@@ -14,5 +15,5 @@ export default async function newCategories() {
 }
 
 export const main = botLoggerDecorator(newCategories, {
-  botName: 'בוט קטגוריות חדשות',
+  botName: botNames.newCategories.he,
 });

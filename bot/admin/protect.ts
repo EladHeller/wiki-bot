@@ -1,3 +1,4 @@
+import { botNames } from '../runHistory/botNames';
 /* eslint-disable import/prefer-default-export */
 import { getLocalDate, promiseSequence } from '../utilities';
 import writeAdminBotLogs from './log';
@@ -294,10 +295,10 @@ async function protectTemplateCssPages(api: IWikiApi) {
 
 export async function protectBot(event?: unknown, context?: { getRemainingTimeInMillis(): number }) {
   return runLogicalBots([
-    { botId: 'protect-main-page', botName: 'בוט הגנת דפים שמופיעים בעמוד הראשי', run: protectMainPage },
-    { botId: 'protect-convert-specs', botName: 'בוט הגנת דפי מפרט של בוט ההסבה', run: protectConvertPages },
-    { botId: 'protect-unit-namespace', botName: 'בוט הגנת דפי מרחב יחידה', run: protectUnitPages },
-    { botId: 'protect-template-css', botName: 'בוט הגנת דפי CSS במרחב תבנית', run: protectTemplateCssPages },
+    { botId: 'protect-main-page', botName: botNames.protectMainPage.he, run: protectMainPage },
+    { botId: 'protect-convert-specs', botName: botNames.protectConvertSpecs.he, run: protectConvertPages },
+    { botId: 'protect-unit-namespace', botName: botNames.protectUnitNamespace.he, run: protectUnitPages },
+    { botId: 'protect-template-css', botName: botNames.protectTemplateCss.he, run: protectTemplateCssPages },
   ], event, context);
 }
 

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { botNames } from '../runHistory/botNames';
 import { getMarketValueById, MayaMarketValue } from '../API/mayaMarketValue';
 import shabathProtectorDecorator from '../decorators/shabathProtector';
 import { runWithBotLogger } from '../decorators/botLoggerDecorator';
@@ -508,7 +509,7 @@ export async function main(
       report: result.report,
     };
   }, {
-    botName: 'בוט גרפי שווי שוק',
+    botName: botNames.marketCapCharts.he,
     wikiApi: deps.heApi,
     publishLogs: !options.dryRun,
   }, runId, context?.getRemainingTimeInMillis());

@@ -1,3 +1,4 @@
+import { botNames } from '../../runHistory/botNames';
 import botLoggerDecorator from '../../decorators/botLoggerDecorator';
 import { logger } from '../../utilities/logger';
 import WikiApi from '../../wiki/WikiApi';
@@ -33,4 +34,4 @@ export default async function closedDiscussionsArchiveBot() {
   }
 }
 
-export const main = botLoggerDecorator(closedDiscussionsArchiveBot, { botName: 'בוט ארכוב דיונים' });
+export const main = botLoggerDecorator(closedDiscussionsArchiveBot, { botName: botNames.closedDiscussionsArchive.he });

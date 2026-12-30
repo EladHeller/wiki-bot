@@ -1,3 +1,4 @@
+import { botNames } from '../../runHistory/botNames';
 import botLoggerDecorator from '../../decorators/botLoggerDecorator';
 import WikiApi, { IWikiApi } from '../../wiki/WikiApi';
 import getDrafts, { getDumpModificationTimes } from './getDrafts';
@@ -135,4 +136,4 @@ export async function removeDraftsFromCategories() {
   console.log('Done');
 }
 
-export const main = botLoggerDecorator(removeDraftsFromCategories, { botName: 'בוט הסרת טיוטות מקטגוריות' });
+export const main = botLoggerDecorator(removeDraftsFromCategories, { botName: botNames.removeDraftsFromCategories.he });

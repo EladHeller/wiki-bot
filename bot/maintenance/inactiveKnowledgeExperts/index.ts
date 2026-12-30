@@ -1,3 +1,4 @@
+import { botNames } from '../../runHistory/botNames';
 import botLoggerDecorator from '../../decorators/botLoggerDecorator';
 import shabathProtectorDecorator from '../../decorators/shabathProtector';
 import WikiApi from '../../wiki/WikiApi';
@@ -12,7 +13,7 @@ export default async function inactiveKnowledgeExperts(dryRun = true) {
 }
 
 const live = botLoggerDecorator(() => inactiveKnowledgeExperts(false), {
-  botName: 'תחזוקת בעלי ידע לא פעילים',
+  botName: botNames.inactiveKnowledgeExperts.he,
 });
 const preview = shabathProtectorDecorator(() => inactiveKnowledgeExperts(true));
 
