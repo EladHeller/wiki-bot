@@ -26,7 +26,8 @@ export function parseWikiStructures(
   text: string,
   startIndex?: number,
   title?: string,
-  transclusion = false,
+  transclusion?: boolean,
+  onUnclosed?: () => void,
 ): WikiStructure[] {
   const actualStartIndex = startIndex ?? 0;
   const structures: WikiStructure[] = [];
@@ -143,6 +144,7 @@ export function parseWikiStructures(
 
   // Log unclosed structures
   if (stack.length > 0) {
+    onUnclosed?.();
     stack.forEach((unclosed) => {
       const preview = text.substring(unclosed.start, Math.min(unclosed.start + 100, text.length));
       console.debug(`Warning: Unclosed ${unclosed.type} in ${title ? `"${title}"` : 'text'} at position ${unclosed.start}: ${preview}...`);

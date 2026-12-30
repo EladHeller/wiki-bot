@@ -331,6 +331,60 @@ describe('getTemplateData', () => {
   });
 });
 
+describe('template parameter boundaries', () => {
+  const values = [
+    '{{nested|value={{other|x=y}}}}',
+    '[[article|display=label]]',
+    '[https://example.org/?a=b label|text]',
+    '<nowiki>|ignored=1</nowiki>',
+    '<!--|ignored=2-->',
+    '<math>|x=y</math>',
+    '{{{name|fallback}}}',
+    '',
+    'plain',
+  ];
+
+  it('should preserve nested delimiters across all template data readers', () => {
+    const entries = values.map((value, index) => [`key${index}`, value]);
+    const named = Object.fromEntries(entries);
+    const namedTemplate = templateFromKeyValueData(named, 'test');
+    const positionalTemplate = templateFromArrayData(values, 'test');
+
+    expect(getTemplateKeyValueData(namedTemplate)).toStrictEqual(named);
+    expect(getTemplateData(namedTemplate, 'test', 'test')).toStrictEqual({
+      arrayData: [],
+      keyValueData: named,
+    });
+    expect(getTemplateArrayData(positionalTemplate, 'test', 'test', true)).toStrictEqual(values);
+    expect(getTemplateData(positionalTemplate, 'test', 'test')).toStrictEqual({
+      arrayData: values,
+      keyValueData: {},
+    });
+  });
+
+  it('should recover delimiters after unclosed markup as before', () => {
+    const template = '{{test|a=<nowiki>unclosed|b={{nested|value}}|c=last}}';
+    const expected = { a: '<nowiki>unclosed', b: '{{nested|value}}', c: 'last' };
+
+    expect(getTemplateKeyValueData(template)).toStrictEqual(expected);
+    expect(getTemplateData(template, 'test', 'test').keyValueData).toStrictEqual(expected);
+    expect(getTemplateArrayData(template, 'test')).toStrictEqual([
+      'a=<nowiki>unclosed', 'b={{nested|value}}', 'c=last',
+    ]);
+  });
+
+  it('should read a market-cap-sized switch template with over a thousand fields', () => {
+    const data = Object.fromEntries(Array.from({ length: 518 }, (_, index) => [
+      [String(index + 1), `${index + 1000}`],
+      [`date${index + 1}`, '[[2026-12-30|30 December 2026]]'],
+    ]).flat());
+
+    const template = templateFromKeyValueData(data, '#switch: {{{ID}}}');
+
+    expect(getTemplateKeyValueData(template)).toStrictEqual(data);
+  });
+});
+
 describe('templateFromTemplateData', () => {
   it('should generate a valid template from an empty templateData object', () => {
     const templateData = {};
