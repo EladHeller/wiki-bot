@@ -95,6 +95,15 @@ describe('persistent market-cap history', () => {
     expect(result.get(230)).toStrictEqual([['2025-01-01', 10]]);
   });
 
+  it('ignores newer and empty revisions when extending an existing cache', async () => {
+    const store = storeWith(payload(2, ['2025-01-01', 10, false]));
+    const api = makeApi(5, [newCompany, { revid: 5, slots: { main: {} } }, corrected, legacy]);
+    const result = await createSeedSeriesReader(store)(api, checkTime);
+
+    expect(result).toStrictEqual(new Map([[230, [['2025-01-01', 12]]]]));
+    expect(JSON.parse(await store.read())).toMatchObject({ version: 1, revision: 5 });
+  });
+
   it('rebuilds if the checkpoint has disappeared from the history', async () => {
     const store = storeWith(payload(2, ['2025-01-01', 10, false]));
     const api = makeApi(3);
