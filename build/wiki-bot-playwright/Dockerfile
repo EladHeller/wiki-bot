@@ -30,23 +30,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY . .
-
-RUN npm run build && \
-    cp ./package.json ./dist/package.json && \
-    cp ./package-lock.json ./dist/package-lock.json && \
-    cd ./dist && \
-    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm --quiet ci --omit=dev --no-bin-links && \
-    rm -rf ./package-lock.json ./scripts && \
-    cd ..
-
-RUN npm install aws-lambda-ric@4.0.2
+RUN npm install --no-audit --no-fund aws-lambda-ric@4.0.2
 
 COPY --from=playwright-browsers /ms-playwright /ms-playwright
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
+COPY package.json package-lock.json ./dist/
+RUN cd dist && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm --quiet ci --omit=dev --no-bin-links && rm package-lock.json
 
-COPY --chmod=755 build/wiki-bot-playwright/entrypoint.sh /usr/local/bin/wiki-bot-lambda
+COPY dist/ ./dist/
+COPY --chmod=755 entrypoint.sh /usr/local/bin/wiki-bot-lambda
 
 ENTRYPOINT ["/usr/local/bin/wiki-bot-lambda"]
 

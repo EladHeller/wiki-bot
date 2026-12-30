@@ -1,4 +1,6 @@
-npm run build && \
+#!/bin/sh
+set -eu
+if [ "${1:-}" != "--compiled" ]; then npm run build; fi
 cp ./package.json ./dist/package.json && \
 cp ./package-lock.json ./dist/package-lock.json && \
 cd ./dist && \

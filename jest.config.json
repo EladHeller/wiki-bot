@@ -29,6 +29,7 @@
         "statements": 100
       }
     },
+    "modulePathIgnorePatterns": ["<rootDir>/build/.docker-context/"],
     "testPathIgnorePatterns": [
       "dist/"
     ]
