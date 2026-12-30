@@ -12,3 +12,5 @@ coverage/
 GEMINI.md
 .gemini
 experiment-output/
+
+/build/.docker-context/

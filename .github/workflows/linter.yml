@@ -59,6 +59,12 @@ jobs:
       - name: Smoke test
         run: npm run smoke-test
 
+      - name: Test deployment helpers
+        run: node --import tsx --test build/deployment.node-check.mjs
+
+      - name: Verify Docker context
+        run: node build/verify-docker-context.mjs
+
       - name: Run ESLint
         run: npm run lint:test
 
@@ -67,7 +73,7 @@ jobs:
 
       - name: Package production ZIP for Lambda smoke test
         if: github.event.pull_request.head.repo.full_name == github.repository
-        run: sh build/smoke-test-package.sh
+        run: sh build/smoke-test-package.sh --compiled
 
       - name: Upload production ZIP for Lambda smoke test
         if: github.event.pull_request.head.repo.full_name == github.repository

@@ -2,42 +2,37 @@ import { S3, HeadObjectCommandOutput } from '@aws-sdk/client-s3'; // eslint-disa
 import fs from 'fs/promises';
 import crypto from 'crypto';
 
-const chunk = 1024 * 1024 * 16; // 16MB
+export const getEtagOfFile = (file: Buffer) => crypto.createHash('md5').update(file).digest('hex');
 
-const md5 = (data: Buffer) => crypto.createHash('md5').update(data).digest('hex');
+type S3Reader = Pick<S3, 'headObject'>;
 
-async function getEtagOfFile(stream: Buffer) {
-  if (stream.length <= chunk) {
-    return md5(stream);
+async function headObject(s3: S3Reader, bucket: string, key: string): Promise<Partial<HeadObjectCommandOutput>> {
+  try {
+    return await s3.headObject({ Bucket: bucket, Key: key });
+  } catch (e: any) {
+    if (e.name !== 'NotFound') throw e;
+    return {};
   }
-  const md5Chunks: string[] = [];
-  const chunksNumber = Math.ceil(stream.length / chunk);
-  for (let i = 0; i < chunksNumber; i += 1) {
-    const chunkStream = Uint8Array.prototype.slice.call(stream, i * chunk, (i + 1) * chunk);
-    md5Chunks.push(md5(Buffer.from(chunkStream)));
-  }
-
-  return `${md5(Buffer.from(md5Chunks.join(''), 'hex'))}-${chunksNumber}`;
 }
 
-async function upload(s3: S3, bucket: string, key: string, filePath: string): Promise<string | undefined> {
-  let s3Object: HeadObjectCommandOutput | Partial<HeadObjectCommandOutput> = {};
-  try {
-    s3Object = await s3.headObject({
-      Bucket: bucket,
-      Key: key,
-    });
-  } catch (e: any) {
-    if (e.name !== 'NotFound') {
-      console.log('headObject Error:', e);
-    }
-  }
+export async function findZipVersion(s3: S3Reader, bucket: string, fingerprint: string) {
+  const object = await headObject(s3, bucket, 'dist.zip');
+  return object.Metadata?.['build-fingerprint'] === fingerprint ? object.VersionId : undefined;
+}
 
+export async function upload(
+  s3: Pick<S3, 'headObject' | 'putObject'>,
+  bucket: string,
+  key: string,
+  filePath: string,
+  fingerprint?: string,
+): Promise<string> {
+  const s3Object = await headObject(s3, bucket, key);
   const file = await fs.readFile(filePath);
   console.log(file.length, s3Object.ContentLength);
-  const etag = await getEtagOfFile(file);
+  const etag = getEtagOfFile(file);
   console.log(etag, JSON.parse(s3Object.ETag || '""'));
-  if (s3Object.ETag && etag === JSON.parse(s3Object.ETag)) {
+  if (s3Object.VersionId && s3Object.ETag && etag === JSON.parse(s3Object.ETag)) {
     console.log(`${key} already up to date`);
     return s3Object.VersionId;
   }
@@ -46,21 +41,24 @@ async function upload(s3: S3, bucket: string, key: string, filePath: string): Pr
     Bucket: bucket,
     Key: key,
     Body: file,
+    Metadata: fingerprint ? { 'build-fingerprint': fingerprint } : undefined,
   });
   console.log({ res });
   console.log(`${key} updated`);
+  if (!res.VersionId) throw new Error(`No version ID returned for ${key}`);
   return res.VersionId;
 }
 
 export default async function updateS3(
-  bucketCodeName: string = process.env.CODE_BUCKET as string,
-  region: string = process.env.REGION as string,
+  bucketCodeName: string,
+  region: string,
+  fingerprint?: string,
 ) {
   if (!bucketCodeName) {
     throw new Error('Bucket code variable is empty!');
   }
 
   const s3 = new S3({ region });
-  const distVersion = await upload(s3, bucketCodeName, 'dist.zip', './dist.zip');
+  const distVersion = await upload(s3, bucketCodeName, 'dist.zip', './dist.zip', fingerprint);
   return { distVersion };
 }

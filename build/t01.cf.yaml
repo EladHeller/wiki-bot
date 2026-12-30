@@ -39,7 +39,7 @@ Parameters:
     Description: The password of wiki delete user.
     Type: String
   ImageVersion:
-    Description: Trick for force deploy
+    Description: Immutable ECR image digest
     Type: String
   DistCodeVersionId:
     Type: String
@@ -109,7 +109,7 @@ Resources:
       PackageType: Image
       Role: !GetAtt UsStocksFunctionRole.Arn
       Code:
-        ImageUri: !Sub ${AWS::AccountId}.dkr.ecr.us-east-1.amazonaws.com/wiki-bot-playwright:${ImageVersion}
+        ImageUri: !Sub ${AWS::AccountId}.dkr.ecr.us-east-1.amazonaws.com/wiki-bot-playwright@${ImageVersion}
       ImageConfig:
         Command:
           - dist/usMarketValue/index.main
@@ -423,7 +423,7 @@ Resources:
       PackageType: Image
       Role: !GetAtt IronSwordsFunctionRole.Arn
       Code:
-        ImageUri: !Sub ${AWS::AccountId}.dkr.ecr.us-east-1.amazonaws.com/wiki-bot-playwright:${ImageVersion}
+        ImageUri: !Sub ${AWS::AccountId}.dkr.ecr.us-east-1.amazonaws.com/wiki-bot-playwright@${ImageVersion}
       Timeout: 900
       MemorySize: 2048
       DeadLetterConfig:
@@ -515,7 +515,7 @@ Resources:
       PackageType: Image
       Role: !GetAtt TagBotPlaywrightFunctionRole.Arn
       Code:
-        ImageUri: !Sub ${AWS::AccountId}.dkr.ecr.us-east-1.amazonaws.com/wiki-bot-playwright:${ImageVersion}
+        ImageUri: !Sub ${AWS::AccountId}.dkr.ecr.us-east-1.amazonaws.com/wiki-bot-playwright@${ImageVersion}
       Timeout: 900
       MemorySize: 2048
       EphemeralStorage:

@@ -6,31 +6,45 @@ on:
   push:
     branches:
       - master
+  workflow_dispatch:
+    inputs:
+      force_docker:
+        description: Rebuild Docker with fresh base images and no cache
+        type: boolean
+        default: false
+concurrency:
+  group: wiki-bot-production-deploy
+  cancel-in-progress: false
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/master'
     environment: production
     runs-on: ubuntu-latest
-
+    env:
+      REGION: ${{ secrets.AWS_REGION }}
+      AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+      CODE_BUCKET: ${{ secrets.CODE_BUCKET_NAME }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
           lfs: true
 
-      - name: Cache node modules
-        id: cache-node-modules
-        uses: actions/cache@v6
-        env:
-          cache-name: cache-node-modules-v1
+      - uses: actions/setup-node@v7
         with:
-          path: ~/.npm
-          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ hashFiles('**/package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-build-${{ env.cache-name }}-
-            ${{ runner.os }}-build-
+          node-version: 26.15.1
+          cache: npm
+          cache-dependency-path: package-lock.json
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Compile and prepare Docker context
+        id: context
+        run: |
+          npm run build
+          tag=$(node build/prepare-docker.mjs)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v6
@@ -38,6 +52,45 @@ jobs:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ secrets.AWS_REGION }}
           allowed-account-ids: ${{ secrets.AWS_ACCOUNT_ID }}
+
+      - name: Ensure deployment buckets and registry exist
+        run: touch .env && npm run update-env -- --bootstrap
+
+      - name: Check for an existing Docker image
+        id: image
+        env:
+          TAG: ${{ steps.context.outputs.tag }}
+        run: |
+          digest=$(node build/docker-image.mjs "$TAG")
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "registry=$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com" >> "$GITHUB_OUTPUT"
+          if [ -n "$digest" ]; then echo "Found existing image $TAG ($digest)"; fi
+
+      - name: Configure Buildx
+        if: steps.image.outputs.digest == '' || inputs.force_docker
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ECR
+        if: steps.image.outputs.digest == '' || inputs.force_docker
+        env:
+          REGISTRY: ${{ steps.image.outputs.registry }}
+        run: aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$REGISTRY"
+
+      - name: Build and push Docker image
+        id: docker
+        if: steps.image.outputs.digest == '' || inputs.force_docker
+        uses: docker/build-push-action@v6
+        with:
+          context: build/.docker-context
+          platforms: linux/amd64
+          tags: ${{ steps.image.outputs.registry }}/wiki-bot-playwright:${{ steps.context.outputs.tag }}
+          push: true
+          provenance: false
+          sbom: false
+          pull: ${{ inputs.force_docker || false }}
+          no-cache: ${{ inputs.force_docker || false }}
+          cache-from: type=gha,scope=wiki-bot-playwright
+          cache-to: type=gha,scope=wiki-bot-playwright,mode=max,ignore-error=true
 
       - name: Find the existing public hosted zone
         id: site-dns
@@ -52,11 +105,9 @@ jobs:
           fi
           echo "zone_id=${zone_id#/hostedzone/}" >> "$GITHUB_OUTPUT"
 
-      - name: Build code
+      - name: Package ZIP and deploy
         env:
-          REGION: ${{ secrets.AWS_REGION }}
-          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
-          CODE_BUCKET: ${{ secrets.CODE_BUCKET_NAME }}
+          IMAGE_DIGEST: ${{ steps.docker.outputs.digest || steps.image.outputs.digest }}
           USER_NAME: ${{ secrets.WIKI_USER_NAME }}
           PASSWORD: ${{ secrets.WIKI_USER_PASSWORD }}
           BASE_URL: ${{ vars.WIKI_BASE_URL || 'https://he.wikipedia.org' }}
@@ -69,4 +120,4 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           VECTOR_STORE_ID: ${{ secrets.VECTOR_STORE_ID }}
           DELETE_PASSWORD: ${{ secrets.WIKI_DELETE_USER_PASSWORD }}
-        run: touch .env && npm run update-env
+        run: npm run update-env -- --deploy
