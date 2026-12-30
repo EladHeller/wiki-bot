@@ -95,6 +95,15 @@ describe('persistent market-cap history', () => {
     expect(result.get(230)).toStrictEqual([['2025-01-01', 10]]);
   });
 
+  it('ignores newer and empty revisions when extending an existing cache', async () => {
+    const store = storeWith(payload(2, ['2025-01-01', 10, false]));
+    const api = makeApi(5, [newCompany, { revid: 5, slots: { main: {} } }, corrected, legacy]);
+    const result = await createSeedSeriesReader(store)(api, checkTime);
+
+    expect(result).toStrictEqual(new Map([[230, [['2025-01-01', 12]]]]));
+    expect(JSON.parse(await store.read())).toMatchObject({ version: 1, revision: 5 });
+  });
+
   it('rebuilds if the checkpoint has disappeared from the history', async () => {
     const store = storeWith(payload(2, ['2025-01-01', 10, false]));
     const api = makeApi(3);
@@ -117,6 +126,96 @@ describe('persistent market-cap history', () => {
 
     await expect(read(makeApi(1, [oldest]), deadline)).rejects.toThrow('deadline');
     expect(store.write).not.toHaveBeenCalled();
+  });
+
+  it('persists partial history on a deadline and resumes without returning incomplete data', async () => {
+    const store = storeWith();
+    const api = makeApi(6, [newCompany, newPoint, fallback], [corrected, legacy, oldest]);
+    const deadline = jest.fn()
+      .mockReturnValueOnce(undefined)
+      .mockReturnValueOnce(undefined)
+      .mockReturnValueOnce(undefined)
+      .mockImplementation(() => { throw new Error('deadline'); });
+
+    await expect(createSeedSeriesReader(store)(api, deadline)).rejects.toThrow('deadline');
+    expect(JSON.parse(await store.read())).toMatchObject({ version: 2, revision: 6, resumeFrom: 4 });
+
+    const nextApi = makeApi(6, [fallback, corrected, legacy, oldest]);
+    const result = await createSeedSeriesReader(store)(nextApi, checkTime);
+
+    expect(nextApi.getArticleRevisions).toHaveBeenCalledWith(MARKET_CAP_DATA_TEMPLATE, 500, 'ids|timestamp|content', { startRevisionId: 4, endRevisionId: undefined });
+    expect(result).toStrictEqual(new Map([
+      [230, [['2025-01-01', 12], ['2025-01-02', 14]]],
+      [231, [['2025-01-02', 15]]],
+    ]));
+    expect(JSON.parse(await store.read())).not.toHaveProperty('resumeFrom');
+  });
+
+  it('preserves a partial checkpoint when a resumed run reaches its deadline again', async () => {
+    const store = storeWith(JSON.stringify({
+      version: 2, revision: 6, resumeFrom: 4, series: [[230, [['2025-01-01', 13, false]]]],
+    }));
+    const deadline = jest.fn()
+      .mockReturnValueOnce(undefined)
+      .mockReturnValueOnce(undefined)
+      .mockReturnValueOnce(undefined)
+      .mockImplementation(() => { throw new Error('deadline'); });
+    const api = makeApi(6, [fallback, corrected], [legacy, oldest]);
+
+    await expect(createSeedSeriesReader(store)(api, deadline)).rejects.toThrow('deadline');
+    expect(JSON.parse(await store.read())).toMatchObject({ version: 2, revision: 6, resumeFrom: 3 });
+    expect(api.getArticleRevisions).toHaveBeenCalledTimes(1);
+  });
+
+  it('rebuilds a partial checkpoint newer than the source', async () => {
+    const store = storeWith(JSON.stringify({
+      version: 2, revision: 6, resumeFrom: 4, series: [[230, [['2025-01-01', 13, false]]]],
+    }));
+    const api = makeApi(1, [oldest]);
+
+    expect((await createSeedSeriesReader(store)(api, checkTime)).get(230)).toStrictEqual([['2025-01-01', 10]]);
+    expect(JSON.parse(await store.read())).toMatchObject({ version: 1, revision: 1 });
+  });
+
+  it('finishes a partial snapshot then extends it to a newer source head', async () => {
+    const store = storeWith(JSON.stringify({
+      version: 2, revision: 4, resumeFrom: 4, series: [[230, [['2025-01-01', 13, false]]]],
+    }));
+    const api = makeApi(5);
+    api.getArticleRevisions.mockImplementationOnce(async function* older() {
+      yield [fallback, corrected, legacy, oldest];
+    });
+    api.getArticleRevisions.mockImplementationOnce(async function* newer() {
+      yield [newPoint, fallback];
+    });
+
+    expect((await createSeedSeriesReader(store)(api, checkTime)).get(230))
+      .toStrictEqual([['2025-01-01', 12], ['2025-01-02', 14]]);
+    expect(JSON.parse(await store.read())).toMatchObject({ revision: 5 });
+    expect(JSON.parse(await store.read())).not.toHaveProperty('resumeFrom');
+  });
+
+  it('rebuilds if the partial checkpoint revision disappears', async () => {
+    const store = storeWith(JSON.stringify({
+      version: 2, revision: 4, resumeFrom: 3, series: [[230, [['2025-01-01', 12, true]]]],
+    }));
+    const api = makeApi(4);
+    api.getArticleRevisions.mockImplementationOnce(async function* missing() { yield [oldest]; });
+    api.getArticleRevisions.mockImplementationOnce(async function* full() { yield [fallback, oldest]; });
+
+    expect((await createSeedSeriesReader(store)(api, checkTime)).get(230))
+      .toStrictEqual([['2025-01-01', 10]]);
+    expect(JSON.parse(await store.read())).toMatchObject({ version: 1, revision: 4 });
+  });
+
+  it('preserves the newest explicit point and oldest fallback across batches', async () => {
+    const laterCorrection = revision(7, '1 בינואר 2025', 20);
+    const olderFallback = revision(1, '2 בינואר 2025', 8, false);
+    const newerFallback = revision(2, '2 בינואר 2025', 9, false);
+    const api = makeApi(7, [laterCorrection, fallback], [corrected, newerFallback], [olderFallback]);
+
+    expect((await createSeedSeriesReader(storeWith())(api, checkTime)).get(230))
+      .toStrictEqual([['2025-01-01', 20], ['2025-01-02', 8]]);
   });
 
   it('rebuilds if the stored head is newer than the source', async () => {
@@ -149,6 +248,15 @@ describe('persistent market-cap history', () => {
     '{',
     'null',
     JSON.stringify({ version: 2, revision: 1, series: [] }),
+    JSON.stringify({
+      version: 1, revision: 1, resumeFrom: 1, series: [],
+    }),
+    JSON.stringify({
+      version: 2, revision: 1, resumeFrom: 0, series: [],
+    }),
+    JSON.stringify({
+      version: 2, revision: 1, resumeFrom: 2, series: [],
+    }),
     JSON.stringify({ version: 1, revision: '1', series: [] }),
     JSON.stringify({ version: 1, revision: 0, series: [] }),
     JSON.stringify({ version: 1, revision: 1, series: {} }),
