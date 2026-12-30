@@ -29,7 +29,7 @@ jest.unstable_mockModule('../tag-bot/actions/checkPage', () => ({ checkExternalL
 jest.unstable_mockModule('../utilities/logger', () => ({ logger: { logError: logErrorMock } }));
 jest.unstable_mockModule('../decorators/botLoggerDecorator', () => ({ default: (cb: unknown) => cb }));
 
-const { default: tagBot } = await import('../tag-bot/index');
+const { default: tagBot, main } = await import('../tag-bot/index');
 const timestamp = '2026-10-08T10:00:00Z';
 const tagPage = 'משתמש:Test-bot/בוט התיוג';
 const emailsPage = 'user:Test-bot/אימיילים';
@@ -71,6 +71,22 @@ describe('tagBot', () => {
     moveMock.mockResolvedValue({ success: 'Moved' });
     askMock.mockResolvedValue('Answer');
     checkMock.mockResolvedValue('Checked');
+  });
+
+  it.each([
+    { Records: [{ eventSource: 'aws:sqs', messageId: 'message-id', body: 'notification' }] },
+    { source: 'aws.events', 'detail-type': 'Scheduled Event' },
+    {},
+  ])('logs the invocation event before login: %j', async (event) => {
+    const consoleLog = jest.spyOn(console, 'log').mockImplementation(() => {});
+    api.login.mockRejectedValueOnce(new Error('Login failed'));
+    try {
+      await expect(main(event)).rejects.toThrow('Login failed');
+      expect(consoleLog).toHaveBeenCalledWith('Tag bot invocation event:', event);
+      expect(consoleLog.mock.invocationCallOrder[0]).toBeLessThan(api.login.mock.invocationCallOrder[0]);
+    } finally {
+      consoleLog.mockRestore();
+    }
   });
 
   it('answers via the normal notification path with the help command', async () => {

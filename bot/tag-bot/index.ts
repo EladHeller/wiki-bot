@@ -342,4 +342,9 @@ export default async function tagBot() {
   }
 }
 
-export const main = botLoggerDecorator(tagBot, { botName: botNames.tag.he });
+const runTagBot = botLoggerDecorator(tagBot, { botName: botNames.tag.he });
+
+export function main(...args: Parameters<typeof runTagBot>) {
+  console.log('Tag bot invocation event:', args[0]);
+  return runTagBot(...args);
+}
