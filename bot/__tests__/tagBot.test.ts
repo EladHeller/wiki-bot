@@ -84,6 +84,7 @@ describe('tagBot', () => {
   ])('logs the invocation event before login: %j', async (event) => {
     const consoleLog = jest.spyOn(console, 'log').mockImplementation(() => {});
     api.login.mockRejectedValueOnce(new Error('Login failed'));
+
     await expect(main(event)).rejects.toThrow('Login failed');
     expect(consoleLog).toHaveBeenCalledWith('Tag bot invocation event:', event);
     expect(consoleLog.mock.invocationCallOrder[0]).toBeLessThan(api.login.mock.invocationCallOrder[0]);
