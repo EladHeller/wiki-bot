@@ -48,6 +48,46 @@ export function findTemplate(text: string, templateName: string, title: string):
   return templates.length ? templates[0] : '';
 }
 
+function* templatePipeIndices(text: string, startIndex: number, title?: string): Generator<number> {
+  let hasUnclosedStructures = false;
+  const structures = parseWikiStructures(text, startIndex, title, false, () => {
+    hasUnclosedStructures = true;
+  });
+  if (hasUnclosedStructures) {
+    // Preserve the legacy recovery behavior for malformed markup.
+    let index = nextWikiText(text, startIndex, '|', false, title);
+    while (index !== -1) {
+      yield index;
+      index = nextWikiText(text, index + 1, '|', false, title);
+    }
+    return;
+  }
+
+  let structureIndex = 0;
+  let index = text.indexOf('|', startIndex);
+  while (index !== -1) {
+    while (structureIndex < structures.length && structures[structureIndex].end <= index) {
+      structureIndex += 1;
+    }
+    const structure = structures[structureIndex];
+    if (structure && structure.start < index) {
+      index = text.indexOf('|', structure.end);
+    } else {
+      yield index;
+      index = text.indexOf('|', index + 1);
+    }
+  }
+}
+
+function* templateParameters(content: string, title?: string): Generator<string> {
+  let startIndex = content.indexOf('|') + 1;
+  for (const endIndex of templatePipeIndices(content, startIndex, title)) {
+    yield content.substring(startIndex, endIndex).trim();
+    startIndex = endIndex + 1;
+  }
+  yield content.substring(startIndex).trim();
+}
+
 export function getTemplateKeyValueData(templateText: string): Record<string, string> {
   const obj: Record<string, string> = {};
   if (templateText) {
@@ -56,25 +96,15 @@ export function getTemplateKeyValueData(templateText: string): Record<string, st
       return {};
     }
 
-    let isTemplateEnd = false;
-    while (!isTemplateEnd) {
-      let value: string;
+    const boundaries = [...templatePipeIndices(templateText, currIndex), templateText.length - 2];
+    for (const endIndex of boundaries) {
       const equalSignIndex = templateText.indexOf('=', currIndex);
       if (equalSignIndex === -1) {
         return obj;
       }
       const key = templateText.substring(currIndex, equalSignIndex).trim();
-      const pipeSignIndex = nextWikiText(templateText, currIndex, '|');
-      isTemplateEnd = pipeSignIndex === -1;
-
-      if (isTemplateEnd) {
-        value = templateText.substring(equalSignIndex + 1, templateText.length - 2).trim();
-      } else {
-        value = templateText.substring(equalSignIndex + 1, pipeSignIndex).trim();
-      }
-
-      obj[key] = value;
-      currIndex = pipeSignIndex + 1;
+      obj[key] = templateText.substring(equalSignIndex + 1, endIndex).trim();
+      currIndex = endIndex + 1;
     }
   }
   return obj;
@@ -110,18 +140,9 @@ export function getTemplateArrayData(
   if (!templateContent.match(/^\s*\|/)) {
     return [];
   }
-  let currIndex = nextWikiText(templateContent, 0, '|', false, title);
   let dataIndex = 0;
   const data: string[] = [];
-  while (currIndex !== -1 && templateContent.length > 0) {
-    currIndex += 1;
-    const nextIndex = nextWikiText(templateContent, currIndex, '|', false, title);
-    let value: string;
-    if (nextIndex === -1) {
-      value = templateContent.substring(currIndex).trim();
-    } else {
-      value = templateContent.substring(currIndex, nextIndex).trim();
-    }
+  for (const value of templateParameters(templateContent, title)) {
     const equalSignIndex = nextWikiText(value, 0, '=', false, title);
     if (!ignoreNamedParams || equalSignIndex === -1) {
       data[dataIndex] = value;
@@ -132,7 +153,6 @@ export function getTemplateArrayData(
         data[Number(key) - 1] = value.substring(equalSignIndex + 1).trim();
       }
     }
-    currIndex = nextIndex;
   }
 
   return data;
@@ -152,19 +172,10 @@ export function getTemplateData(
   if (!templateContent.match(/^\s*\|/)) {
     return {};
   }
-  let currIndex = nextWikiText(templateContent, 0, '|', false, title);
   let dataIndex = 0;
   const keyValueData: Record<string, string> = {};
   const arrayData: string[] = [];
-  while (currIndex !== -1 && templateContent.length > 0) {
-    currIndex += 1;
-    const nextIndex = nextWikiText(templateContent, currIndex, '|', false, title);
-    let value: string;
-    if (nextIndex === -1) {
-      value = templateContent.substring(currIndex).trim();
-    } else {
-      value = templateContent.substring(currIndex, nextIndex).trim();
-    }
+  for (const value of templateParameters(templateContent, title)) {
     const equalSignIndex = nextWikiText(value, 0, '=', false, title);
     if (equalSignIndex === -1) {
       arrayData[dataIndex] = value;
@@ -177,7 +188,6 @@ export function getTemplateData(
         keyValueData[key] = value.substring(equalSignIndex + 1).trim();
       }
     }
-    currIndex = nextIndex;
   }
 
   return {
