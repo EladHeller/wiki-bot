@@ -142,6 +142,32 @@ describe('persistent market-cap history', () => {
     expect(JSON.parse(await store.read())).not.toHaveProperty('resumeFrom');
   });
 
+  it('preserves a partial checkpoint when a resumed run reaches its deadline again', async () => {
+    const store = storeWith(JSON.stringify({
+      version: 2, revision: 6, resumeFrom: 4, series: [[230, [['2025-01-01', 13, false]]]],
+    }));
+    const deadline = jest.fn()
+      .mockReturnValueOnce(undefined)
+      .mockReturnValueOnce(undefined)
+      .mockReturnValueOnce(undefined)
+      .mockImplementation(() => { throw new Error('deadline'); });
+    const api = makeApi(6, [fallback, corrected], [legacy, oldest]);
+
+    await expect(createSeedSeriesReader(store)(api, deadline)).rejects.toThrow('deadline');
+    expect(JSON.parse(await store.read())).toMatchObject({ version: 2, revision: 6, resumeFrom: 3 });
+    expect(api.getArticleRevisions).toHaveBeenCalledTimes(1);
+  });
+
+  it('rebuilds a partial checkpoint newer than the source', async () => {
+    const store = storeWith(JSON.stringify({
+      version: 2, revision: 6, resumeFrom: 4, series: [[230, [['2025-01-01', 13, false]]]],
+    }));
+    const api = makeApi(1, [oldest]);
+
+    expect((await createSeedSeriesReader(store)(api, checkTime)).get(230)).toStrictEqual([['2025-01-01', 10]]);
+    expect(JSON.parse(await store.read())).toMatchObject({ version: 1, revision: 1 });
+  });
+
   it('finishes a partial snapshot then extends it to a newer source head', async () => {
     const store = storeWith(JSON.stringify({
       version: 2, revision: 4, resumeFrom: 4, series: [[230, [['2025-01-01', 13, false]]]],
@@ -213,6 +239,15 @@ describe('persistent market-cap history', () => {
     '{',
     'null',
     JSON.stringify({ version: 2, revision: 1, series: [] }),
+    JSON.stringify({
+      version: 1, revision: 1, resumeFrom: 1, series: [],
+    }),
+    JSON.stringify({
+      version: 2, revision: 1, resumeFrom: 0, series: [],
+    }),
+    JSON.stringify({
+      version: 2, revision: 1, resumeFrom: 2, series: [],
+    }),
     JSON.stringify({ version: 1, revision: '1', series: [] }),
     JSON.stringify({ version: 1, revision: 0, series: [] }),
     JSON.stringify({ version: 1, revision: 1, series: {} }),

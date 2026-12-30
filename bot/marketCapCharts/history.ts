@@ -139,7 +139,7 @@ async function readSnapshot(
   api: IWikiApi,
   checkTime: () => void,
   head: number,
-  checkpoint?: number,
+  checkpoint: number,
 ): Promise<ParsedRevision[]> {
   const parsed: ParsedRevision[] = [];
   let foundHead = false;
@@ -154,16 +154,13 @@ async function readSnapshot(
     for (const revision of batch) {
       if (revision.revid === head) foundHead = true;
       if (foundHead) {
-        if (revision.revid === checkpoint && checkpoint !== undefined) return parsed;
+        if (revision.revid === checkpoint) return parsed;
         const data = parseRevision(revision);
         if (data) parsed.push(data);
       }
     }
   }
-  if (!foundHead || checkpoint !== undefined) {
-    throw new Error('Market-cap source revision range was incomplete');
-  }
-  return parsed;
+  throw new Error('Market-cap source revision range was incomplete');
 }
 
 class IncompleteHistoryError extends Error {}
