@@ -1,5 +1,5 @@
 import {
-  beforeEach, describe, expect, it, jest,
+  afterEach, beforeEach, describe, expect, it, jest,
 } from '@jest/globals';
 import WikiApiMock from '../../testConfig/mocks/wikiApi.mock';
 import { WikiNotification } from '../types';
@@ -73,6 +73,10 @@ describe('tagBot', () => {
     checkMock.mockResolvedValue('Checked');
   });
 
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it.each([
     { Records: [{ eventSource: 'aws:sqs', messageId: 'message-id', body: 'notification' }] },
     { source: 'aws.events', 'detail-type': 'Scheduled Event' },
@@ -80,13 +84,9 @@ describe('tagBot', () => {
   ])('logs the invocation event before login: %j', async (event) => {
     const consoleLog = jest.spyOn(console, 'log').mockImplementation(() => {});
     api.login.mockRejectedValueOnce(new Error('Login failed'));
-    try {
-      await expect(main(event)).rejects.toThrow('Login failed');
-      expect(consoleLog).toHaveBeenCalledWith('Tag bot invocation event:', event);
-      expect(consoleLog.mock.invocationCallOrder[0]).toBeLessThan(api.login.mock.invocationCallOrder[0]);
-    } finally {
-      consoleLog.mockRestore();
-    }
+    await expect(main(event)).rejects.toThrow('Login failed');
+    expect(consoleLog).toHaveBeenCalledWith('Tag bot invocation event:', event);
+    expect(consoleLog.mock.invocationCallOrder[0]).toBeLessThan(api.login.mock.invocationCallOrder[0]);
   });
 
   it('answers via the normal notification path with the help command', async () => {
