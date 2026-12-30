@@ -769,6 +769,9 @@ Resources:
                 - s3:GetObject
                 - s3:PutObject
               Resource: !Sub "arn:${AWS::Partition}:s3:::${BucketCodeName}/cache/market-cap-charts-history-v1.json"
+            - Effect: Allow
+              Action: s3:ListBucket
+              Resource: !Sub "arn:${AWS::Partition}:s3:::${BucketCodeName}"
       Environment:
         Variables:
           MARKET_CAP_HISTORY_BUCKET: !Ref BucketCodeName

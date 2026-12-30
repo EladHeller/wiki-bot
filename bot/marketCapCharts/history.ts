@@ -43,7 +43,7 @@ function createLocalHistoryStore(): HistoryStore {
   };
 }
 
-type HistoryCache = { revision: number; series: ParsedSeries };
+type HistoryCache = { revision: number; series: ParsedSeries; resumeFrom?: number };
 
 type StoredPoint = [string, number, boolean];
 
@@ -59,7 +59,10 @@ function validPoint(point: unknown): point is StoredPoint {
 
 function decodeCache(text: string): HistoryCache {
   const cache = JSON.parse(text);
-  if (cache?.version !== 1 || !Number.isSafeInteger(cache.revision) || cache.revision <= 0
+  const complete = cache?.version === 1 && cache.resumeFrom === undefined;
+  const partial = cache?.version === 2 && Number.isSafeInteger(cache.resumeFrom)
+    && cache.resumeFrom > 0 && cache.resumeFrom <= cache.revision;
+  if ((!complete && !partial) || !Number.isSafeInteger(cache.revision) || cache.revision <= 0
     || !Array.isArray(cache.series)) {
     throw new Error('Invalid market-cap history cache');
   }
@@ -73,7 +76,7 @@ function decodeCache(text: string): HistoryCache {
     const [mayaId, points] = company as [number, StoredPoint[]];
     series.set(mayaId, new Map(points.map(([date, value, dated]) => [date, { date, value, dated }])));
   });
-  return { revision: cache.revision, series };
+  return { revision: cache.revision, series, resumeFrom: cache.resumeFrom };
 }
 
 async function loadCache(store: HistoryStore): Promise<HistoryCache | undefined> {
@@ -88,17 +91,21 @@ async function loadCache(store: HistoryStore): Promise<HistoryCache | undefined>
   }
 }
 
-async function saveCache(store: HistoryStore, { revision, series }: HistoryCache) {
+async function saveCache(store: HistoryStore, { revision, series, resumeFrom }: HistoryCache) {
   try {
     const payload = JSON.stringify({
-      version: 1,
+      version: resumeFrom === undefined ? 1 : 2,
       revision,
+      resumeFrom,
       series: [...series].map(([mayaId, points]) => [
         mayaId, [...points.values()].map(({ date, value, dated }) => [date, value, dated]),
       ]),
     });
     await store.write(payload);
-    console.log(`Stored market-cap history cache at revision ${revision} (${Buffer.byteLength(payload)} bytes)`);
+    console.log(
+      `Stored market-cap history cache at revision ${revision} (${Buffer.byteLength(payload)} bytes)${
+        resumeFrom === undefined ? '' : `, resume from revision ${resumeFrom}`}`,
+    );
   } catch (error) {
     logger.logWarning(`Cannot write market-cap history cache: ${error}`);
   }
@@ -159,6 +166,54 @@ async function readSnapshot(
   return parsed;
 }
 
+class IncompleteHistoryError extends Error {}
+
+async function rebuildHistory(
+  api: IWikiApi,
+  checkTime: () => void,
+  store: HistoryStore,
+  snapshot: HistoryCache,
+): Promise<HistoryCache> {
+  const { revision: head, series, resumeFrom } = snapshot;
+  const start = resumeFrom ?? head;
+  let lastRevision: number | undefined;
+  checkTime();
+  try {
+    for await (const batch of api.getArticleRevisions(
+      MARKET_CAP_DATA_TEMPLATE,
+      500,
+      'ids|timestamp|content',
+      { startRevisionId: start, endRevisionId: undefined },
+    )) {
+      checkTime();
+      for (const revision of batch) {
+        if (lastRevision !== undefined || revision.revid === start) {
+          const parsed = parseRevision(revision);
+          // Reading newest first: keep the newest explicit point, otherwise the oldest fallback.
+          parsed?.points.forEach((point, mayaId) => {
+            const points = series.get(mayaId) ?? new Map();
+            if (!points.get(point.date)?.dated) points.set(point.date, point);
+            series.set(mayaId, points);
+          });
+          lastRevision = revision.revid;
+        }
+      }
+      checkTime();
+    }
+  } catch (error) {
+    if (lastRevision !== undefined) {
+      await saveCache(store, { revision: head, series, resumeFrom: lastRevision });
+    }
+    throw error;
+  }
+  if (lastRevision === undefined) {
+    throw new IncompleteHistoryError('Market-cap source revision range was incomplete');
+  }
+  const completed = { revision: head, series };
+  await saveCache(store, completed);
+  return completed;
+}
+
 export function createSeedSeriesReader(store: HistoryStore = createLocalHistoryStore()) {
   return async (api: IWikiApi, checkTime: () => void) => {
     checkTime();
@@ -166,26 +221,36 @@ export function createSeedSeriesReader(store: HistoryStore = createLocalHistoryS
     const head = info?.lastrevid;
     if (head == null) return readSeedSeries(api, checkTime);
 
-    const cache = await loadCache(store);
+    let cache = await loadCache(store);
+    if (cache?.resumeFrom !== undefined && cache.revision <= head) {
+      try {
+        cache = await rebuildHistory(api, checkTime, store, cache);
+        checkTime();
+      } catch (error) {
+        if (!(error instanceof IncompleteHistoryError)) throw error;
+        logger.logWarning(`Cannot resume market-cap history cache; rebuilding: ${error}`);
+        cache = undefined;
+      }
+    }
     if (cache?.revision === head) {
       console.log(`Using market-cap history cache at revision ${head}`);
       return toMarketCapSeries(cache.series);
     }
 
-    let series: ParsedSeries | undefined;
     if (cache && cache.revision < head) {
       try {
         const parsed = await readSnapshot(api, checkTime, head, cache.revision);
-        series = buildParsedSeries(parsed, cache.series);
+        const series = buildParsedSeries(parsed, cache.series);
+        checkTime();
+        await saveCache(store, { revision: head, series });
+        return toMarketCapSeries(series);
       } catch (error) {
+        checkTime();
         logger.logWarning(`Cannot extend market-cap history cache; rebuilding: ${error}`);
       }
     }
-    if (!series) {
-      series = buildParsedSeries(await readSnapshot(api, checkTime, head));
-    }
+    const completed = await rebuildHistory(api, checkTime, store, { revision: head, series: new Map() });
     checkTime();
-    await saveCache(store, { revision: head, series });
-    return toMarketCapSeries(series);
+    return toMarketCapSeries(completed.series);
   };
 }
