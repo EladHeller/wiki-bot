@@ -1,3 +1,4 @@
+import { botNames } from '../runHistory/botNames';
 import { getTickerFromWikiPage } from '../API/googleFinanceApi';
 import botLoggerDecorator from '../decorators/botLoggerDecorator';
 import { addRunMarker, currentRun } from '../runHistory/identity';
@@ -145,4 +146,4 @@ export default async function usMarketValueBot(event?: GoogleRetry, context?: { 
   else if (!applied) throw new Error('No valid market caps received; aborting template update.');
 }
 
-export const main = botLoggerDecorator(usMarketValueBot, { botName: 'בוט שווי שוק אמריקאי' });
+export const main = botLoggerDecorator(usMarketValueBot, { botName: botNames.usMarketValue.he });

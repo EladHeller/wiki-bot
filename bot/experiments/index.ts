@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { botNames } from '../runHistory/botNames';
 import WikiApi, { IWikiApi } from '../wiki/WikiApi';
 import { withRun } from '../runHistory/identity';
 
@@ -19,4 +20,4 @@ await withRun(values['run-id'], async (runId) => {
   const api = WikiApi();
   await api.login();
   await main(api);
-}, { botName: 'הרצה מקומית' });
+}, { botName: botNames.localRun.he });

@@ -1,4 +1,5 @@
 import { JSDOM } from 'jsdom';
+import { botNames } from '../runHistory/botNames';
 import runLogicalBots from '../decorators/runLogicalBots';
 import shabathProtectorDecorator from '../decorators/shabathProtector';
 import type { IWikiApi } from '../wiki/WikiApi';
@@ -78,8 +79,8 @@ async function updateDeadSea(wikiApi: IWikiApi) {
 
 export default async function kineretBot(event?: unknown, context?: { getRemainingTimeInMillis(): number }) {
   return runLogicalBots([
-    { botId: 'kineret-level', botName: 'בוט מפלס הכנרת', run: updateKineret },
-    { botId: 'dead-sea-level', botName: 'בוט מפלס ים המלח', run: updateDeadSea },
+    { botId: 'kineret-level', botName: botNames.kineretLevel.he, run: updateKineret },
+    { botId: 'dead-sea-level', botName: botNames.deadSeaLevel.he, run: updateDeadSea },
   ], event, context);
 }
 

@@ -1,3 +1,4 @@
+import { botNames } from '../../runHistory/botNames';
 import botLoggerDecorator from '../../decorators/botLoggerDecorator';
 import WikiApi from '../../wiki/WikiApi';
 import UserTalkArchiveBotModel from './UserTalkArchiveBotModel';
@@ -9,4 +10,4 @@ export default async function userTalkArchiveBot() {
   await model.run();
 }
 
-export const main = botLoggerDecorator(userTalkArchiveBot, { botName: 'בוט ארכוב דפי שיחה' });
+export const main = botLoggerDecorator(userTalkArchiveBot, { botName: botNames.userTalkArchive.he });

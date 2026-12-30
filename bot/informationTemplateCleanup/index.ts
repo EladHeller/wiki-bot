@@ -1,3 +1,4 @@
+import { botNames } from '../runHistory/botNames';
 import writeAdminBotLogs from '../admin/log';
 import botLoggerDecorator from '../decorators/botLoggerDecorator';
 import WikiApi from '../wiki/WikiApi';
@@ -20,4 +21,4 @@ export default async function informationTemplateCleanup() {
   }
 }
 
-export const main = botLoggerDecorator(informationTemplateCleanup, { botName: 'בוט ניקוי ערכי מידע חסרים בתבנית מידע' });
+export const main = botLoggerDecorator(informationTemplateCleanup, { botName: botNames.informationTemplateCleanup.he });

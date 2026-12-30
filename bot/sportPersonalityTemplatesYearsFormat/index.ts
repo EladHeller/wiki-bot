@@ -1,3 +1,4 @@
+import { botNames } from '../runHistory/botNames';
 import writeAdminBotLogs from '../admin/log';
 import botLoggerDecorator from '../decorators/botLoggerDecorator';
 import WikiApi from '../wiki/WikiApi';
@@ -19,4 +20,6 @@ export default async function sportPersonalityTemplatesYearsFormat() {
     console.log(`Errors: ${errorCount} articles`);
   }
 }
-export const main = botLoggerDecorator(sportPersonalityTemplatesYearsFormat, { botName: 'בוט פורמט שנים בתבניות אישיות ספורט' });
+export const main = botLoggerDecorator(sportPersonalityTemplatesYearsFormat, {
+  botName: botNames.sportPersonalityTemplatesYearsFormat.he,
+});

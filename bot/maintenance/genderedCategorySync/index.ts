@@ -1,3 +1,4 @@
+import { botNames } from '../../runHistory/botNames';
 import botLoggerDecorator from '../../decorators/botLoggerDecorator';
 import genderedCategorySyncModel, { GenderedCategorySyncConfig } from './model';
 
@@ -7,4 +8,4 @@ export default async function genderedCategorySync(config: GenderedCategorySyncC
   return report;
 }
 
-export const main = botLoggerDecorator(genderedCategorySync, { botName: 'בוט סנכרון קטגוריות גברים ונשים' });
+export const main = botLoggerDecorator(genderedCategorySync, { botName: botNames.genderedCategorySync.he });

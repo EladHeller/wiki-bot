@@ -1,3 +1,4 @@
+import { botNames } from '../runHistory/botNames';
 import { prettyNumericValue } from '../utilities';
 import { MayaMarketValue, getMarketValueById } from '../API/mayaAPI';
 import botLoggerDecorator from '../decorators/botLoggerDecorator';
@@ -126,4 +127,4 @@ export default async function marketValueBot() {
   await updateTable(api, marketValues);
 }
 
-export const main = botLoggerDecorator(marketValueBot, { botName: 'בוט שווי שוק' });
+export const main = botLoggerDecorator(marketValueBot, { botName: botNames.marketValue.he });

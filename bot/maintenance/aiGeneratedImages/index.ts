@@ -1,3 +1,4 @@
+import { botNames } from '../../runHistory/botNames';
 import WikiApi, { IWikiApi } from '../../wiki/WikiApi';
 import BaseWikiApi from '../../wiki/BaseWikiApi';
 import AiGeneratedImagesModel from './AiGeneratedImagesModel';
@@ -61,4 +62,4 @@ export async function aiGeneratedImagesBot(heWikiApi: IWikiApi) {
 
 export const main = botLoggerDecorator(injectionDecorator(async ({ wikiApi }: CallbackArgs) => {
   await aiGeneratedImagesBot(wikiApi as IWikiApi);
-}), { botName: 'בוט תמונות בינה מלאכותית' });
+}), { botName: botNames.aiGeneratedImages.he });

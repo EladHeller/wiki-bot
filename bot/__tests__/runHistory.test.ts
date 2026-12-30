@@ -4,6 +4,7 @@ import {
 } from '@jest/globals';
 import { JSDOM } from 'jsdom';
 import { logger } from '../utilities/logger';
+import { botNames, displayBotName } from '../runHistory/botNames';
 
 const callWiki = jest.fn<(request: any) => Promise<any>>();
 const dynamoSend = jest.fn<(command: { input: any }) => Promise<any>>();
@@ -1507,6 +1508,68 @@ describe('wiki bot run history', () => {
       window.close();
 
       expect(fetchWiki).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['he', 'בוט ארכוב דפי שיחה', 'ריצה'],
+      ['en', 'Talk Page Archiving Bot', 'Run'],
+    ])('localizes stored bot names on every viewer page (%s)', async (language, expected, runLabel) => {
+      const headers = { 'accept-language': language };
+      const botName = { S: 'בוט ארכוב דפי שיחה' };
+      const botId = 'archive-user-talk-function';
+      dynamoSend
+        .mockResolvedValueOnce({ Items: [{ action: { S: botId }, botName }] })
+        .mockResolvedValueOnce({ Items: [{ action: { S: indexCursor }, botName }] })
+        .mockResolvedValueOnce({ Items: [{ action: { S: indexCursor }, botName }] });
+      runBotSend.mockResolvedValueOnce({ Items: [{ botId: { S: botId }, botName }] });
+
+      const directory = await view({ ...botsEvent, headers });
+      const index = await view({ ...indexEvent, headers });
+      const bot = await view({ ...botsEvent, rawPath: `/bots/${botId}`, headers });
+      const run = await view({ ...urlEvent, headers });
+
+      expect(directory.body).toContain(`href="/bots/${botId}">${expected}</a>`);
+      expect(index.body).toContain(`href="/run/${runId}">${expected}</a>`);
+      expect(bot.body).toContain(`<h1>${expected}</h1>`);
+      expect(run.body).toContain(`<h1>${expected}</h1>`);
+      expect(bot.body).toContain(`href="/run/${runId}">${runLabel} ${runId}</a>`);
+    });
+
+    it('sorts the directory by the displayed English names and retains unknown names', async () => {
+      dynamoSend.mockResolvedValueOnce({
+        Items: [
+          { action: { S: 'archive' }, botName: { S: 'בוט ארכוב דפי שיחה' } },
+          { action: { S: 'exchange' }, botName: { S: 'בוט שערי חליפין' } },
+          { action: { S: 'unknown' }, botName: { S: 'Custom bot' } },
+        ],
+      });
+      const response = await view({ ...botsEvent, headers: { 'accept-language': 'en' } });
+      const { window } = new JSDOM(response.body);
+
+      const names = [...window.document.querySelectorAll('#bot-list a')].map((link) => link.textContent);
+      window.close();
+
+      expect(names).toStrictEqual(['Custom bot', 'Exchange Rates Bot', 'Talk Page Archiving Bot']);
+    });
+
+    it('translates a historical action-only name without changing its URL', async () => {
+      dynamoSend.mockResolvedValueOnce({
+        Items: [{ action: { S: cursor }, botName: { S: 'בוט מחיקת הפניות' } }],
+      });
+      fetchWiki.mockResolvedValueOnce(json({ query: { pages: [] } }));
+      const response = await view({ ...urlEvent, headers: { 'accept-language': 'en' } });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.body).toContain('<h1>Deletion Bots — Shared History</h1>');
+    });
+
+    it('defines unique Hebrew names with English translations for every bot', () => {
+      const names = Object.values(botNames);
+
+      expect(new Set(names.map(({ he }) => he)).size).toBe(names.length);
+      expect(names.map(({ he }) => displayBotName(he, 'en'))).toStrictEqual(names.map(({ en }) => en));
+      expect(names.map(({ he }) => displayBotName(he, 'he'))).toStrictEqual(names.map(({ he }) => he));
+      expect(displayBotName('Unknown bot', 'en')).toBe('Unknown bot');
     });
 
     it('lists bots by name and links to each permanent bot page', async () => {

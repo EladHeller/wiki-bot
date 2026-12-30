@@ -1,3 +1,4 @@
+import { botNames } from '../../runHistory/botNames';
 import { withRun } from '../../runHistory/identity';
 import { contentFromPage } from '../../utilities';
 import WikiApi, { IWikiApi } from '../../wiki/WikiApi';
@@ -113,6 +114,6 @@ export async function main(
 ) {
   const { dryRun = false, runId } = event ?? {};
   return withRun(runId, () => reportTemplateDataMaps(dryRun, () => context?.getRemainingTimeInMillis() ?? Infinity), {
-    botName: 'בוט רענון TemplateData', remainingMs: context?.getRemainingTimeInMillis(),
+    botName: botNames.templateDataMaps.he, remainingMs: context?.getRemainingTimeInMillis(),
   });
 }

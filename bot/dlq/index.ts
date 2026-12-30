@@ -1,3 +1,4 @@
+import { botNames } from '../runHistory/botNames';
 import botLoggerDecorator from '../decorators/botLoggerDecorator';
 import { logger } from '../utilities/logger';
 
@@ -58,4 +59,4 @@ export default async function handleDlq(event: SqsEvent): Promise<void> {
   }
 }
 
-export const main = botLoggerDecorator(handleDlq, { botName: 'DLQ' });
+export const main = botLoggerDecorator(handleDlq, { botName: botNames.dlq.he });

@@ -1,3 +1,4 @@
+import { botNames } from '../runHistory/botNames';
 import botLoggerDecorator from '../decorators/botLoggerDecorator';
 import { logger } from '../utilities/logger';
 import WikiApi from '../wiki/WikiApi';
@@ -50,4 +51,4 @@ export default async function mediaForestBot() {
   console.log('Media forest bot TV finished');
 }
 
-export const main = botLoggerDecorator(mediaForestBot, { botName: 'בוט מצעדי הפזמונים' });
+export const main = botLoggerDecorator(mediaForestBot, { botName: botNames.recordCharts.he });
