@@ -79,7 +79,7 @@ jobs:
       - name: Build and push Docker image
         id: docker
         if: steps.image.outputs.digest == '' || inputs.force_docker
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: build/.docker-context
           platforms: linux/amd64
