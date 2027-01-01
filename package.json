@@ -41,7 +41,7 @@
     "find-hebrew-names": "^0.0.2",
     "jsdom": "^31.3.0",
     "luaparse": "0.3.1",
-    "openai": "^7.65.0",
+    "openai": "^7.82.1",
     "playwright": "^1.64.1",
     "tough-cookie": "^6.1.0"
   },
